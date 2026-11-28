@@ -1,1287 +1,1879 @@
-# -*- coding: utf-8 -*-
-"""
-DASHBOARD DE ANÁLISE DE USINA FOTOVOLTAICA
-
-Aplicação criada do zero com Streamlit, Pandas e Plotly.
-
-Como executar:
-    pip install -r requirements.txt
-    streamlit run dashboard_fv.py
-
-Coloque o CSV "Dados Unificados - 15min (08h as 17h) - 01-10-2023 a 31-03-2024.csv"
-na mesma pasta deste arquivo ou carregue outro CSV pelo menu lateral.
-
-Premissas utilizadas nos indicadores:
-- A coluna G é apresentada como irradiância (W/m²), pois seus valores são
-  compatíveis com essa grandeza. A coluna Piranometro (G) está zerada na base
-  fornecida e, por isso, não é usada nos indicadores.
-- A energia é estimada integrando a potência do módulo em intervalos de
-  15 minutos: E = P(W) x 0,25 h / 1000.
-- A irradiação é estimada integrando G em intervalos de 15 minutos:
-  H = G(W/m²) x 0,25 h / 1000.
-- Intervalos sem medição não são preenchidos com zero.
-- Para cartões ambientais, leituras de temperatura fora de -10 a 85 °C são
-  tratadas como suspeitas e ficam fora das médias. A página Análises permite
-  visualizar os dados brutos e ligar/desligar esse filtro.
-"""
-
-from __future__ import annotations
-
 import io
-import html
-from pathlib import Path
-from typing import Optional
-
-import numpy as np
-import pandas as pd
-import plotly.graph_objects as go
+from html import escape
 import streamlit as st
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
+# Configuração da página
+st.set_page_config(page_title="Monitoramento Fotovoltaico", page_icon="☀️", layout="wide")
 
-# -----------------------------------------------------------------------------
-# CONFIGURAÇÕES
-# -----------------------------------------------------------------------------
+def aplicar_estilo_interface(tema_visual: str):
+    """Aplica uma identidade visual solar em tons suaves, sem depender do tema do navegador."""
+    if tema_visual == "Claro suave":
+        paleta = {
+            "app_bg": "#E8EFE8",
+            "sidebar_bg": "linear-gradient(180deg, #DDE9DF 0%, #E9F0E8 100%)",
+            "panel": "#F5F8F2",
+            "panel_alt": "#EDF3EB",
+            "panel_hover": "#E4EEE5",
+            "text": "#263B30",
+            "muted": "#66786C",
+            "border": "#D2DFD3",
+            "accent": "#94B82F",
+            "accent_2": "#23966B",
+            "blue": "#4B9FC0",
+            "shadow": "rgba(43, 75, 54, 0.10)",
+            "grid": "#DCE6DC",
+            "chart_paper": "#F5F8F2",
+            "chart_plot": "#F0F5EE",
+            "chart_text": "#30483A",
+            "chart_hover": "#FFFFFF",
+            "hero_bg": "linear-gradient(120deg, #DCEBDD 0%, #D6EAE3 54%, #F1EBCF 100%)",
+            "hero_text": "#243B30",
+            "hero_sub": "rgba(36, 59, 48, 0.82)",
+            "hero_kicker_text": "#3D702F",
+            "hero_kicker_bg": "rgba(255, 255, 255, 0.48)",
+            "hero_orb": "rgba(80, 145, 70, 0.34)",
+            "hero_sun": "#88A92B",
+            "color_scheme": "light",
+        }
+    else:
+        paleta = {
+            "app_bg": "#182820",
+            "sidebar_bg": "linear-gradient(180deg, #1B3027 0%, #20352B 100%)",
+            "panel": "#22372D",
+            "panel_alt": "#293F34",
+            "panel_hover": "#304B3D",
+            "text": "#ECF4EC",
+            "muted": "#B0C2B4",
+            "border": "#3C5948",
+            "accent": "#D7EC55",
+            "accent_2": "#39C58A",
+            "blue": "#78C7E8",
+            "shadow": "rgba(0, 0, 0, 0.22)",
+            "grid": "#3A5144",
+            "chart_paper": "#22372D",
+            "chart_plot": "#1D3027",
+            "chart_text": "#EAF3EB",
+            "chart_hover": "#30473A",
+            "hero_bg": "radial-gradient(circle at 86% 18%, rgba(215, 236, 85, 0.22), transparent 23%), radial-gradient(circle at 72% 110%, rgba(57, 197, 138, 0.22), transparent 34%), linear-gradient(115deg, #173D30 0%, #1D5642 48%, #264B3A 100%)",
+            "hero_text": "#FFFFFF",
+            "hero_sub": "rgba(244, 250, 242, 0.82)",
+            "hero_kicker_text": "#E4F58C",
+            "hero_kicker_bg": "rgba(8, 25, 18, 0.22)",
+            "hero_orb": "rgba(229, 247, 124, 0.42)",
+            "hero_sun": "#E9F77B",
+            "color_scheme": "dark",
+        }
 
-st.set_page_config(
-    page_title="Usina Fotovoltaica | Dashboard",
-    page_icon="☀️",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
-
-DATA_FILE = "Dados Unificados - 15min (08h as 17h) - 01-10-2023 a 31-03-2024.csv"
-INTERVAL_HOURS = 0.25
-EXPECTED_SAMPLES_PER_DAY = 37  # 08:00, 08:15, ... 17:00
-TEMP_MIN_VALID = -10.0
-TEMP_MAX_VALID = 85.0
-
-MONTHS_PT = {
-    1: "Janeiro", 2: "Fevereiro", 3: "Março", 4: "Abril",
-    5: "Maio", 6: "Junho", 7: "Julho", 8: "Agosto",
-    9: "Setembro", 10: "Outubro", 11: "Novembro", 12: "Dezembro",
-}
-MONTHS_SHORT = {
-    1: "Jan", 2: "Fev", 3: "Mar", 4: "Abr", 5: "Mai", 6: "Jun",
-    7: "Jul", 8: "Ago", 9: "Set", 10: "Out", 11: "Nov", 12: "Dez",
-}
-
-VARIABLE_LABELS = {
-    "G": "Irradiância — G (W/m²)",
-    "PV Module Voltage (V)": "Tensão do módulo fotovoltaico (V)",
-    "PV Module Current (A)": "Corrente do módulo fotovoltaico (A)",
-    "PV Module Power (W)": "Potência do módulo fotovoltaico (W)",
-    "Temp_Solo": "Temperatura do solo (Temp_Solo)",
-    "Temp_T_FVF": "Temperatura T_FVF",
-    "Temp_T_Livre": "Temperatura T_Livre",
-    "Temp_Ambiente": "Temperatura ambiente (°C)",
-    "Suspenso": "Sensor Suspenso",
-    "Sub_Inf": "Sensor Sub_Inf",
-    "Sub_Mod": "Sensor Sub_Mod",
-    "Sub_sup": "Sensor Sub_sup",
-    "LDR": "LDR",
-    "Anemometro (Vw)": "Anemômetro (Vw)",
-    "Piranometro (G)": "Piranômetro (G)",
-    "Prof_S_FVF": "Prof_S_FVF",
-    "Prof_S_Livre": "Prof_S_Livre",
-    "Umidade": "Umidade",
-    "S2s_FVF": "S2s_FVF",
-    "S2c_FVF": "S2c_FVF",
-    "S2i_FVF": "S2i_FVF",
-    "S1s_FVF": "S1s_FVF",
-    "S1c_FVF": "S1c_FVF",
-    "S1i_FVF": "S1i_FVF",
-    "S2s_FV": "S2s_FV",
-    "S2c_FV": "S2c_FV",
-    "S2i_FV": "S2i_FV",
-    "S1s_FV": "S1s_FV",
-    "S1c_FV": "S1c_FV",
-    "S1i_FV": "S1i_FV",
-}
-
-TEMP_COLUMNS = [
-    c for c in [
-        "Temp_Solo", "Temp_T_FVF", "Temp_T_Livre", "Temp_Ambiente",
-        "Suspenso", "Sub_Inf", "Sub_Mod", "Sub_sup",
-        "S2s_FVF", "S2c_FVF", "S2i_FVF", "S1s_FVF", "S1c_FVF", "S1i_FVF",
-        "S2s_FV", "S2c_FV", "S2i_FV", "S1s_FV", "S1c_FV", "S1i_FV",
-    ]
-]
-
-COLORS = {
-    "blue": "#12A8FF",
-    "cyan": "#27D3FF",
-    "green": "#00D69A",
-    "orange": "#FF941F",
-    "purple": "#8064FF",
-    "red": "#FF5277",
-    "text": "#EDF5FF",
-    "muted": "#9EB5D8",
-    "grid": "rgba(146, 181, 225, 0.13)",
-}
-
-
-# -----------------------------------------------------------------------------
-# ESTILO VISUAL
-# -----------------------------------------------------------------------------
-
-st.markdown(
-    """
+    st.markdown(f"""
     <style>
-    :root {
-        --bg-0: #04112a;
-        --bg-1: #071a3a;
-        --bg-2: #0b2450;
-        --panel: rgba(9, 27, 59, .88);
-        --panel-2: rgba(13, 37, 77, .88);
-        --stroke: rgba(104, 158, 226, .20);
-        --text: #edf5ff;
-        --muted: #a9bfdf;
-        --cyan: #12a8ff;
-    }
+    :root {{
+        color-scheme: {paleta['color_scheme']};
+        /* Sincroniza também as variáveis nativas do Streamlit com a paleta escolhida. */
+        --background-color: {paleta['app_bg']};
+        --secondary-background-color: {paleta['panel']};
+        --text-color: {paleta['text']};
+        --primary-color: {paleta['accent_2']};
+        --fv-app-bg: {paleta['app_bg']};
+        --fv-sidebar-bg: {paleta['sidebar_bg']};
+        --fv-panel: {paleta['panel']};
+        --fv-panel-alt: {paleta['panel_alt']};
+        --fv-panel-hover: {paleta['panel_hover']};
+        --fv-text: {paleta['text']};
+        --fv-muted: {paleta['muted']};
+        --fv-border: {paleta['border']};
+        --fv-accent: {paleta['accent']};
+        --fv-accent-2: {paleta['accent_2']};
+        --fv-blue: {paleta['blue']};
+        --fv-shadow: {paleta['shadow']};
+        --fv-hero-bg: {paleta['hero_bg']};
+        --fv-hero-text: {paleta['hero_text']};
+        --fv-hero-sub: {paleta['hero_sub']};
+        --fv-hero-kicker-text: {paleta['hero_kicker_text']};
+        --fv-hero-kicker-bg: {paleta['hero_kicker_bg']};
+        --fv-hero-orb: {paleta['hero_orb']};
+        --fv-hero-sun: {paleta['hero_sun']};
+    }}
 
-    html, body, [data-testid="stAppViewContainer"] {
-        background:
-          radial-gradient(ellipse at 78% 0%, rgba(24, 94, 174, .25), transparent 34%),
-          radial-gradient(ellipse at 4% 34%, rgba(16, 83, 150, .16), transparent 32%),
-          linear-gradient(145deg, #06142f 0%, #071a3c 52%, #031027 100%);
-        color: var(--text);
-    }
-    [data-testid="stHeader"] { background: rgba(0,0,0,0); }
-    [data-testid="stToolbar"] { right: 1rem; }
-    .block-container {
-        max-width: 1800px;
-        padding-top: 1.15rem;
-        padding-bottom: 2.4rem;
-    }
-    [data-testid="stSidebar"] {
-        background: linear-gradient(180deg, #091a3a 0%, #071630 65%, #06122a 100%);
-        border-right: 1px solid rgba(113, 164, 224, .22);
-    }
-    [data-testid="stSidebar"] > div:first-child { padding-top: 1.1rem; }
-    [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p {
-        color: #dce9ff;
-    }
-    [data-testid="stSidebar"] label {
-        color: #dce9ff !important;
-        font-weight: 600 !important;
-    }
-    [data-testid="stSidebar"] [data-baseweb="select"] > div {
-        background: rgba(15, 37, 75, .88) !important;
-        border: 1px solid rgba(111, 161, 224, .20) !important;
-        border-radius: 10px !important;
-        color: white !important;
-    }
-    [data-testid="stSidebar"] [data-baseweb="select"] * { color: #eff6ff !important; }
-    [data-testid="stSidebar"] .stRadio label { color: #dce9ff !important; }
-    [data-testid="stSidebar"] hr { border-color: rgba(125, 165, 219, .22); }
+    html, body, .stApp, [data-testid="stApp"],
+    [data-testid="stAppViewContainer"], [data-testid="stMain"],
+    [data-testid="stMainBlockContainer"], section.main {{
+        background: var(--fv-app-bg) !important;
+        color: var(--fv-text) !important;
+        /* Mantém os componentes nativos sincronizados com o seletor do painel. */
+        --background-color: var(--fv-app-bg) !important;
+        --secondary-background-color: var(--fv-panel) !important;
+        --text-color: var(--fv-text) !important;
+        --primary-color: var(--fv-accent-2) !important;
+    }}
+    /* Evita que áreas auxiliares mantenham o fundo escuro do tema nativo. */
+    [data-testid="stBottom"], [data-testid="stBottomBlockContainer"],
+    [data-testid="stStatusWidget"], footer {{
+        background: var(--fv-app-bg) !important;
+        color: var(--fv-text) !important;
+    }}
+    [data-testid="stHeader"], [data-testid="stToolbar"],
+    [data-testid="stDecoration"] {{ background: transparent !important; }}
 
-    h1, h2, h3, h4, p, label { color: var(--text); }
-    h1, h2, h3 { letter-spacing: -.025em; }
-    .muted { color: var(--muted); }
-    .small-note { color: #9eb5d8; font-size: .82rem; }
+    /* O tema é controlado exclusivamente pelo seletor da barra lateral.
+       Esconde o menu nativo (⋮) do Streamlit, que também oferece a troca
+       de tema e poderia competir com as paletas personalizadas do dashboard.
+       Os demais controles da barra superior, como compartilhar, permanecem. */
+    [data-testid="stMainMenu"],
+    #MainMenu {{
+        display: none !important;
+        visibility: hidden !important;
+    }}
+    .block-container {{
+        max-width: 1660px;
+        padding-top: 1.35rem;
+        padding-bottom: 3rem;
+    }}
+    [data-testid="stSidebar"] {{
+        background: {paleta['sidebar_bg']} !important;
+        border-right: 1px solid var(--fv-border);
+    }}
+    [data-testid="stSidebar"] > div:first-child {{ background: transparent !important; }}
+    [data-testid="stSidebar"] [data-testid="stMarkdownContainer"],
+    [data-testid="stSidebar"] label, [data-testid="stSidebar"] p {{ color: var(--fv-text) !important; }}
 
-    .brand-block {
-        text-align: center;
-        padding: 7px 4px 19px;
-        margin-bottom: 17px;
-        border-bottom: 1px solid rgba(121, 165, 224, .22);
-    }
-    .brand-icon {
-        display: inline-flex; align-items: center; justify-content: center;
-        width: 82px; height: 72px; font-size: 49px;
-        margin-bottom: 5px;
-        filter: drop-shadow(0 0 16px rgba(255, 174, 43, .45));
-    }
-    .brand-title { font-size: 1.34rem; line-height: 1.2; font-weight: 800; color: #fff; }
-    .brand-sub { color: #a9bfdf; margin-top: 7px; font-size: .92rem; }
-    .side-foot {
-        margin-top: 24px; padding: 15px 13px; border-radius: 15px;
-        background: linear-gradient(145deg, rgba(16, 46, 89, .82), rgba(7, 23, 50, .9));
-        border: 1px solid rgba(119, 169, 230, .18);
-        color: #dceaff; font-size: .88rem;
-    }
-    .side-foot strong { color: #fff; }
+    h1, h2, h3, h4, p {{
+        text-wrap: pretty;
+    }}
+    /* Keep compact controls and numeric badges on one line. */
+    label, span, div {{
+        overflow-wrap: normal;
+        word-break: normal;
+    }}
+    h1, h2, h3, h4 {{ color: var(--fv-text) !important; }}
+    h2 {{
+        padding: 0.35rem 0 0.45rem 0.75rem;
+        border-left: 4px solid var(--fv-accent-2);
+        margin-top: 1rem;
+    }}
+    h3 {{ color: var(--fv-accent-2) !important; }}
+    [data-testid="stCaptionContainer"], [data-testid="stWidgetLabel"] p {{ color: var(--fv-muted) !important; }}
+    [data-testid="stMarkdownContainer"], [data-testid="stMarkdownContainer"] p,
+    [data-testid="stMarkdownContainer"] li {{ color: var(--fv-text); }}
+    hr {{ border-color: var(--fv-border) !important; }}
 
-    .hero {
-        position: relative; overflow: hidden;
-        min-height: 178px; padding: 25px 28px;
-        border: 1px solid rgba(122, 179, 241, .25);
-        border-radius: 21px;
-        background:
-          radial-gradient(circle at 77% 17%, rgba(255, 201, 79, .34) 0 3%, transparent 3.5%),
-          radial-gradient(ellipse at 85% 0%, rgba(72, 148, 245, .48), transparent 37%),
-          linear-gradient(110deg, #09204a 0%, #0a3470 49%, #0d4b88 100%);
-        box-shadow: 0 12px 34px rgba(0,0,0,.18);
-        margin-bottom: 17px;
-    }
-    .hero:before {
-        content: ""; position: absolute; right: 4%; bottom: -68px;
-        width: 42%; height: 150px; transform: skewX(-20deg) rotate(-7deg);
-        border: 1px solid rgba(116, 204, 255, .58); border-radius: 8px;
-        background:
-          repeating-linear-gradient(90deg, transparent 0 39px, rgba(120,205,255,.33) 40px 42px),
-          repeating-linear-gradient(0deg, transparent 0 27px, rgba(120,205,255,.28) 28px 30px),
-          linear-gradient(145deg, rgba(16, 110, 202, .86), rgba(4, 29, 79, .94));
-        box-shadow: 0 0 35px rgba(0, 164, 255, .22);
-        opacity: .9;
-    }
-    .hero:after {
-        content: ""; position: absolute; right: 28%; top: -80px;
-        width: 190px; height: 190px; border-radius: 50%;
-        background: radial-gradient(circle, rgba(255,229,148,.95) 0 14%, rgba(255,186,55,.30) 15% 27%, transparent 62%);
-        filter: blur(1px);
-    }
-    .hero-content { position: relative; z-index: 2; max-width: 67%; }
-    .hero-title { font-size: clamp(1.55rem, 2.5vw, 2.15rem); font-weight: 850; line-height: 1.15; color: #fff; }
-    .hero-title span { color: #28b7ff; }
-    .hero-subtitle { color: #e0efff; font-size: .98rem; margin-top: 10px; }
-    .hero-rule { width: 82px; height: 4px; border-radius: 9px; background: #12a8ff; margin-top: 18px; box-shadow: 0 0 17px rgba(18,168,255,.55); }
-    .hero-weather {
-        position: absolute; z-index: 3; right: 20px; top: 20px;
-        width: 230px; padding: 14px 16px; border-radius: 17px;
-        border: 1px solid rgba(194,221,255,.20);
-        background: rgba(4, 19, 44, .67); backdrop-filter: blur(8px);
-        box-shadow: 0 8px 24px rgba(0,0,0,.18);
-    }
-    .hero-weather-main { display:flex; align-items:center; gap:10px; }
-    .hero-weather-icon { font-size: 2rem; }
-    .hero-weather-value { font-size: 1.55rem; font-weight: 800; color: #fff; }
-    .hero-weather-caption { color: #c5d9f4; font-size: .78rem; }
-    .hero-weather-line { display:flex; justify-content:space-between; gap:8px; color:#dceaff; font-size:.78rem; margin-top:7px; }
+    /* Cartões e indicadores */
+    [data-testid="stVerticalBlockBorderWrapper"] {{
+        background: var(--fv-panel) !important;
+        border: 1px solid var(--fv-border) !important;
+        border-radius: 18px !important;
+        box-shadow: 0 8px 24px var(--fv-shadow);
+        overflow: hidden;
+    }}
+    [data-testid="stMetric"] {{
+        min-height: 112px;
+        padding: 15px 16px;
+        border: 1px solid var(--fv-border);
+        border-radius: 16px;
+        background: linear-gradient(135deg, var(--fv-panel-alt), var(--fv-panel));
+        box-shadow: 0 6px 18px var(--fv-shadow);
+    }}
+    [data-testid="stMetricLabel"] {{
+        color: var(--fv-muted) !important;
+        font-weight: 650 !important;
+    }}
+    [data-testid="stMetricValue"] {{
+        color: var(--fv-accent-2) !important;
+        font-size: 1.85rem !important;
+        font-weight: 780 !important;
+    }}
+    [data-testid="stMetricDelta"] {{ font-weight: 600 !important; }}
 
-    .metric-card {
-        min-height: 122px; border-radius: 17px; padding: 15px 16px;
-        background: linear-gradient(145deg, rgba(12, 36, 76, .96), rgba(6, 22, 51, .94));
-        border: 1px solid rgba(99, 157, 226, .22);
-        box-shadow: inset 0 1px 0 rgba(255,255,255,.035), 0 9px 24px rgba(0,0,0,.10);
-        position: relative; overflow: hidden;
-    }
-    .metric-card:after { content:""; position:absolute; width:100px; height:100px; right:-34px; bottom:-49px; border-radius:50%; background:var(--glow, rgba(18,168,255,.15)); filter:blur(19px); }
-    .metric-top { display:flex; align-items:center; gap:11px; position:relative; z-index:1; }
-    .metric-icon { display:flex; align-items:center; justify-content:center; width:47px; height:47px; border-radius:50%; font-size:1.55rem; background:var(--icon-bg,rgba(18,168,255,.18)); border:1px solid var(--accent, #12a8ff); box-shadow:0 0 18px var(--glow,rgba(18,168,255,.20)); flex-shrink:0; }
-    .metric-label { color:#a9c8ef; font-weight:700; font-size:.86rem; }
-    .metric-value { color:#fff; font-size:clamp(1.2rem, 1.7vw, 1.65rem); font-weight:850; line-height:1.2; margin-top:5px; white-space:nowrap; }
-    .metric-foot { color:#91abcF; font-size:.73rem; margin-top:7px; position:relative; z-index:1; }
-
-    .panel {
-        border: 1px solid rgba(105, 157, 224, .20);
+    /* Cartões dos indicadores principais com ícones circulares animados. */
+    .fv-indicator-card {{
+        position: relative;
+        isolation: isolate;
+        display: grid;
+        grid-template-columns: 56px minmax(0, 1fr);
+        grid-template-rows: auto auto auto;
+        align-items: center;
+        column-gap: 14px;
+        min-height: 126px;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 15px 16px;
+        overflow: hidden;
+        border: 1px solid var(--fv-border);
         border-radius: 18px;
-        padding: 15px 16px 12px;
-        background: linear-gradient(150deg, rgba(10, 29, 64, .94), rgba(6, 20, 47, .94));
-        box-shadow: 0 9px 24px rgba(0,0,0,.11);
-        height: 100%;
-    }
-    .panel-title { color:#f4f8ff; font-size:1.04rem; font-weight:800; margin:0 0 5px; display:flex; align-items:center; gap:8px; }
-    .panel-subtitle { color:#91aace; font-size:.76rem; margin-bottom:7px; }
-    .env-row { display:flex; align-items:center; gap:11px; margin:13px 0; }
-    .env-icon { width:36px; text-align:center; font-size:1.45rem; }
-    .env-label { color:#a9bfdf; font-size:.78rem; }
-    .env-value { color:#f5f9ff; font-size:1rem; font-weight:800; }
-    .status-pill { display:inline-block; border-radius:20px; padding:5px 10px; font-size:.75rem; font-weight:700; background:rgba(0,214,154,.12); color:#39e6b2; border:1px solid rgba(0,214,154,.22); }
-    .warning-pill { background:rgba(255,168,62,.10); color:#ffc477; border-color:rgba(255,168,62,.25); }
-    .big-deviation { color:#26e6a4; font-size:2rem; font-weight:900; line-height:1.2; }
-    .negative-deviation { color:#ffb14c; }
-    .section-gap { height: 8px; }
-    .page-heading { margin: 4px 0 14px; }
-    .page-heading h2 { margin-bottom: 3px; }
-    .page-heading p { color:#9fb7d9; margin-top:0; }
-    .stAlert { border-radius: 13px; }
-    [data-testid="stDataFrame"] { border:1px solid rgba(111,161,224,.18); border-radius:12px; overflow:hidden; }
-    [data-testid="stPlotlyChart"] { border-radius: 12px; }
-    [data-testid="stVerticalBlockBorderWrapper"] {
-        background: linear-gradient(150deg, rgba(10, 29, 64, .94), rgba(6, 20, 47, .94));
-        border: 1px solid rgba(105, 157, 224, .20) !important;
-        border-radius: 18px !important; padding: 15px 16px 12px !important;
-        box-shadow: 0 9px 24px rgba(0,0,0,.11);
-    }
-    div[data-testid="stDownloadButton"] button { border-radius: 9px; }
+        background: linear-gradient(135deg, var(--fv-panel-alt), var(--fv-panel));
+        box-shadow: 0 8px 22px var(--fv-shadow);
+    }}
+    .fv-indicator-card::after {{
+        content: "";
+        position: absolute;
+        z-index: -1;
+        width: 125px;
+        height: 125px;
+        right: -42px;
+        bottom: -58px;
+        border-radius: 50%;
+        background: var(--fv-icon-glow);
+        filter: blur(25px);
+        pointer-events: none;
+    }}
+    .fv-indicator-icon {{
+        grid-column: 1;
+        grid-row: 1 / 4;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 56px;
+        height: 56px;
+        box-sizing: border-box;
+        border: 1px solid var(--fv-icon-color);
+        border-radius: 50%;
+        background: var(--fv-icon-bg);
+        color: var(--fv-icon-color);
+        font-size: 1.85rem;
+        line-height: 1;
+        box-shadow: 0 0 17px var(--fv-icon-glow), inset 0 0 12px var(--fv-icon-glow);
+        animation: fvIconPulse 3s ease-in-out infinite;
+    }}
+    .fv-icon-energy {{
+        --fv-icon-color: #00B9FF;
+        --fv-icon-glow: rgba(0, 185, 255, 0.23);
+        --fv-icon-bg: rgba(0, 185, 255, 0.09);
+    }}
+    .fv-icon-sun {{
+        --fv-icon-color: #FFA21A;
+        --fv-icon-glow: rgba(255, 162, 26, 0.23);
+        --fv-icon-bg: rgba(255, 162, 26, 0.10);
+    }}
+    .fv-icon-power {{
+        --fv-icon-color: #00D6A0;
+        --fv-icon-glow: rgba(0, 214, 160, 0.22);
+        --fv-icon-bg: rgba(0, 214, 160, 0.09);
+    }}
+    .fv-icon-temperature {{
+        --fv-icon-color: #F97362;
+        --fv-icon-glow: rgba(249, 115, 98, 0.22);
+        --fv-icon-bg: rgba(249, 115, 98, 0.09);
+    }}
+    .fv-indicator-label {{
+        grid-column: 2;
+        color: var(--fv-text);
+        font-size: 0.91rem;
+        font-weight: 700;
+        line-height: 1.25;
+    }}
+    .fv-indicator-value {{
+        grid-column: 2;
+        color: var(--fv-accent-2);
+        font-size: clamp(1.15rem, 1.55vw, 1.7rem);
+        font-weight: 800;
+        line-height: 1.25;
+        font-variant-numeric: tabular-nums;
+        overflow-wrap: anywhere;
+    }}
+    .fv-indicator-description {{
+        grid-column: 2;
+        color: var(--fv-muted);
+        font-size: 0.76rem;
+        line-height: 1.3;
+    }}
+    @keyframes fvIconPulse {{
+        0%, 100% {{ transform: scale(1); box-shadow: 0 0 12px var(--fv-icon-glow), inset 0 0 10px var(--fv-icon-glow); }}
+        50% {{ transform: scale(1.045); box-shadow: 0 0 23px var(--fv-icon-glow), inset 0 0 14px var(--fv-icon-glow); }}
+    }}
+    @media (prefers-reduced-motion: reduce) {{
+        .fv-indicator-icon {{ animation: none; }}
+    }}
 
-    @media (max-width: 1050px) {
-        .hero-content { max-width: 100%; padding-right: 0; }
-        .hero-weather { position:relative; right:auto; top:auto; margin-top:18px; width:min(100%, 320px); }
-        .hero:before { width:60%; opacity:.4; }
-    }
+    /* Campos de seleção, filtros e botões */
+    [data-baseweb="select"] > div,
+    [data-baseweb="input"] > div,
+    [data-baseweb="textarea"] > div,
+    [data-testid="stDateInput"] input,
+    [data-testid="stTextInput"] input,
+    input, textarea {{
+        background: var(--fv-panel) !important;
+        color: var(--fv-text) !important;
+        border-color: var(--fv-border) !important;
+        border-radius: 10px !important;
+    }}
+    [data-baseweb="select"] span, [data-baseweb="select"] input,
+    [data-baseweb="select"] svg {{ color: var(--fv-text) !important; fill: var(--fv-text) !important; }}
+    [data-baseweb="popover"], [data-baseweb="popover"] > div,
+    [data-baseweb="menu"], [data-baseweb="menu"] ul,
+    [data-baseweb="popover"] ul {{
+        background: var(--fv-panel) !important;
+        color: var(--fv-text) !important;
+        border-color: var(--fv-border) !important;
+    }}
+    [role="option"] {{ background: var(--fv-panel) !important; color: var(--fv-text) !important; }}
+    [role="option"]:hover {{ background: var(--fv-panel-hover) !important; }}
+    [data-testid="stRadio"] label, [data-testid="stCheckbox"] label,
+    [data-testid="stToggle"] label {{ color: var(--fv-text) !important; }}
+    [data-testid="stRadio"] input, [data-testid="stCheckbox"] input {{ accent-color: var(--fv-accent-2) !important; }}
+    [data-baseweb="tag"] {{
+        background: var(--fv-accent-2) !important;
+        color: #FFFFFF !important;
+        border-radius: 8px !important;
+    }}
+    button[kind="secondary"], button[kind="primary"] {{
+        border-radius: 10px !important;
+        border: 1px solid var(--fv-border) !important;
+        transition: all 0.18s ease-in-out;
+    }}
+    button[kind="primary"] {{
+        background: var(--fv-accent-2) !important;
+        color: #FFFFFF !important;
+    }}
+    button[kind="secondary"] {{
+        background: var(--fv-panel-alt) !important;
+        color: var(--fv-text) !important;
+    }}
+    button:hover {{ filter: brightness(1.06); border-color: var(--fv-accent-2) !important; }}
+
+    /* Abas, tabelas, alertas e gráficos */
+    [data-baseweb="tab-list"] {{ gap: 8px; }}
+    button[data-baseweb="tab"] {{
+        background: var(--fv-panel-alt) !important;
+        border-radius: 10px 10px 0 0 !important;
+        color: var(--fv-muted) !important;
+    }}
+    button[data-baseweb="tab"][aria-selected="true"] {{
+        color: var(--fv-accent-2) !important;
+        border-bottom: 3px solid var(--fv-accent-2) !important;
+    }}
+    [data-testid="stDataFrame"], [data-testid="stTable"] {{
+        background: var(--fv-panel) !important;
+        color: var(--fv-text) !important;
+        border: 1px solid var(--fv-border);
+        border-radius: 12px;
+        overflow: hidden;
+    }}
+    /* st.dataframe usa Glide Data Grid; estas variáveis corrigem o tema da grade
+       mesmo quando o navegador ou o Streamlit estão configurados no modo escuro. */
+    [data-testid="stDataFrame"] {{
+        --gdg-bg-cell: var(--fv-panel);
+        --gdg-bg-cell-medium: var(--fv-panel-alt);
+        --gdg-bg-header: var(--fv-panel-alt);
+        --gdg-bg-header-has: var(--fv-panel-hover);
+        --gdg-bg-header-hovered: var(--fv-panel-hover);
+        --gdg-bg-bubble: var(--fv-panel-alt);
+        --gdg-bg-bubble-selected: var(--fv-panel-hover);
+        --gdg-text-dark: var(--fv-text);
+        --gdg-text-medium: var(--fv-muted);
+        --gdg-text-light: var(--fv-muted);
+        --gdg-text-header: var(--fv-text);
+        --gdg-text-group-header: var(--fv-text);
+        --gdg-text-bubble: var(--fv-text);
+        --gdg-border-color: var(--fv-border);
+        --gdg-horizontal-border-color: var(--fv-border);
+        --gdg-accent-color: var(--fv-accent-2);
+        --gdg-accent-fg: #FFFFFF;
+    }}
+    [data-testid="stDataFrame"] > div,
+    [data-testid="stTable"] table {{
+        background: var(--fv-panel) !important;
+        color: var(--fv-text) !important;
+    }}
+    [data-testid="stExpander"] {{
+        background: var(--fv-panel) !important;
+        color: var(--fv-text) !important;
+        border: 1px solid var(--fv-border);
+        border-radius: 14px;
+    }}
+    [data-testid="stAlert"] {{
+        background: var(--fv-panel-alt) !important;
+        color: var(--fv-text) !important;
+        border: 1px solid var(--fv-border) !important;
+        border-radius: 12px !important;
+    }}
+    [data-testid="stAlert"] p {{ color: var(--fv-text) !important; }}
+    .stAlert {{ border-radius: 12px !important; }}
+    [data-testid="stPlotlyChart"] {{
+        background: var(--fv-panel);
+        border: 1px solid var(--fv-border);
+        border-radius: 16px;
+        padding: 9px 10px 4px 10px;
+        box-shadow: 0 7px 20px var(--fv-shadow);
+    }}
+    /* Plotly toolbar remains visible even when the pointer is away from the chart. */
+    [data-testid="stPlotlyChart"] .modebar-container {{
+        display: block !important;
+        opacity: 1 !important;
+        visibility: visible !important;
+        /* Mantém a barra abaixo do título, sem cobrir o nome do gráfico. */
+        top: 38px !important;
+        right: 9px !important;
+        z-index: 20 !important;
+    }}
+    [data-testid="stPlotlyChart"] .modebar {{
+        opacity: 1 !important;
+        visibility: visible !important;
+        background: var(--fv-panel-alt) !important;
+        border: 1px solid var(--fv-border) !important;
+        border-radius: 10px !important;
+        padding: 4px 6px !important;
+        box-shadow: 0 3px 10px var(--fv-shadow) !important;
+    }}
+    [data-testid="stPlotlyChart"] .modebar-btn {{ opacity: 1 !important; color: var(--fv-text) !important; }}
+    [data-testid="stPlotlyChart"] .modebar-btn svg,
+    [data-testid="stPlotlyChart"] .modebar-btn path {{ fill: var(--fv-text) !important; }}
+    [data-testid="stPlotlyChart"] .modebar-btn:hover {{ background: var(--fv-panel-hover) !important; }}
+
+    /* Cabeçalho principal */
+    .fv-hero {{
+        position: relative;
+        overflow: hidden;
+        padding: 25px 30px 24px 30px;
+        margin: 0 0 22px 0;
+        border: 1px solid var(--fv-border);
+        border-radius: 22px;
+        background: var(--fv-hero-bg);
+        box-shadow: 0 12px 30px var(--fv-shadow);
+        color: #F4FAF2;
+    }}
+    .fv-hero-kicker {{
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 6px 11px;
+        margin-bottom: 9px;
+        border: 1px solid rgba(231, 248, 187, 0.32);
+        border-radius: 30px;
+        background: var(--fv-hero-kicker-bg);
+        color: var(--fv-hero-kicker-text);
+        font-size: 0.76rem;
+        font-weight: 750;
+        letter-spacing: 0.08em;
+    }}
+    .fv-hero h1 {{
+        margin: 0 !important;
+        color: var(--fv-hero-text) !important;
+        font-size: clamp(1.7rem, 3vw, 2.45rem) !important;
+        line-height: 1.12;
+        letter-spacing: -0.035em;
+    }}
+    .fv-hero p {{
+        max-width: 780px;
+        margin: 9px 0 0 0;
+        color: var(--fv-hero-sub) !important;
+        font-size: 1rem;
+    }}
+    .fv-hero-orb {{
+        position: absolute;
+        right: 5%;
+        top: 13%;
+        width: 118px;
+        height: 118px;
+        border: 1px solid var(--fv-hero-orb);
+        border-radius: 50%;
+        box-shadow: 0 0 0 13px rgba(229, 247, 124, 0.055), 0 0 0 27px rgba(229, 247, 124, 0.035);
+    }}
+    .fv-hero-orb:after {{
+        content: "☀";
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        color: var(--fv-hero-sun);
+        font-size: 3.8rem;
+        opacity: 0.9;
+    }}
+    .section-intro {{
+        padding: 14px 17px;
+        border-radius: 13px;
+        background: linear-gradient(100deg, rgba(57, 197, 138, 0.13), rgba(120, 199, 232, 0.10));
+        border: 1px solid var(--fv-border);
+        border-left: 4px solid var(--fv-accent-2);
+        color: var(--fv-text);
+        margin: 5px 0 14px 0;
+    }}
+    .explanation-box {{
+        background: linear-gradient(135deg, var(--fv-panel-alt), var(--fv-panel));
+        border: 1px solid var(--fv-border);
+        border-left: 4px solid var(--fv-blue);
+        color: var(--fv-text);
+        padding: 14px 17px;
+        border-radius: 12px;
+        margin-bottom: 15px;
+        font-size: 0.95rem;
+    }}
+    .explanation-box h4 {{ color: var(--fv-accent-2) !important; }}
+    .temperature-panel {{
+        min-height: 172px;
+        padding: 18px 19px;
+        border-radius: 17px;
+        background:
+            radial-gradient(circle at 90% 15%, rgba(255, 211, 92, 0.22), transparent 28%),
+            linear-gradient(120deg, rgba(50, 151, 185, 0.22), rgba(44, 170, 119, 0.17), rgba(231, 178, 64, 0.12)),
+            var(--fv-panel);
+        border: 1px solid var(--fv-border);
+        box-shadow: 0 8px 21px var(--fv-shadow);
+        margin: 8px 0 15px 0;
+        color: var(--fv-text);
+    }}
+    .temperature-icon {{ font-size: 2.05rem; line-height: 1.2; }}
+    .temperature-main {{ color: var(--fv-text); font-size: 1.28rem; font-weight: 780; margin-top: 3px; line-height: 1.35; }}
+    .temperature-sub {{ color: var(--fv-muted); font-size: 0.86rem; }}
+    .thermal-context {{
+        padding: 13px 15px;
+        margin-top: 9px;
+        border-radius: 15px;
+        background: linear-gradient(105deg, rgba(72, 157, 191, 0.15), rgba(61, 177, 126, 0.12), rgba(228, 183, 75, 0.14));
+        border: 1px solid var(--fv-border);
+    }}
+    .sensitivity-badge {{
+        margin-top: 26px;
+        padding: 10px 12px;
+        border-radius: 12px;
+        background: linear-gradient(120deg, var(--fv-panel-alt), var(--fv-panel-hover));
+        border: 1px solid var(--fv-border);
+        color: var(--fv-accent-2);
+        text-align: center;
+        font-size: 1.05rem;
+        font-weight: 800;
+        white-space: nowrap;
+        box-shadow: 0 4px 12px var(--fv-shadow);
+    }}
+    [data-testid="stSlider"] [role="slider"] {{
+        border-color: var(--fv-accent-2) !important;
+    }}
+    [data-testid="stThumbValue"],
+    [data-testid="stSlider"] [data-baseweb="slider"] [aria-hidden="true"],
+    [data-testid="stSlider"] [data-baseweb="slider"] span {{
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        white-space: nowrap !important;
+        word-break: keep-all !important;
+        overflow-wrap: normal !important;
+        min-width: 3.2rem !important;
+        width: max-content !important;
+        max-width: none !important;
+        padding-left: 0.25rem !important;
+        padding-right: 0.25rem !important;
+        line-height: 1.2 !important;
+        box-sizing: border-box !important;
+    }}
+
+    @media (max-width: 760px) {{
+        .block-container {{ padding-left: 1rem; padding-right: 1rem; }}
+        .fv-hero {{ padding: 21px 19px; }}
+        .fv-hero-orb {{ right: -28px; opacity: 0.45; }}
+    }}
     </style>
-    """,
-    unsafe_allow_html=True,
-)
+    """, unsafe_allow_html=True)
 
 
-# -----------------------------------------------------------------------------
-# FUNÇÕES DE LEITURA E TRATAMENTO
-# -----------------------------------------------------------------------------
-
-@st.cache_data(show_spinner=False)
-def parse_csv_bytes(file_bytes: bytes) -> pd.DataFrame:
-    """Lê CSV com separador detectado e converte números com vírgula decimal."""
-    raw = pd.read_csv(io.BytesIO(file_bytes), sep=None, engine="python", encoding="utf-8-sig")
-    raw.columns = [str(c).strip() for c in raw.columns]
-
-    if "Data e Hora" not in raw.columns:
-        raise ValueError("A planilha precisa ter uma coluna chamada 'Data e Hora'.")
-
-    raw["Data e Hora"] = pd.to_datetime(
-        raw["Data e Hora"].astype(str).str.strip(),
-        format="%d/%m/%Y %H:%M",
-        errors="coerce",
+def exibir_indicador_animado(titulo, valor, icone, classe_icone, descricao):
+    """Exibe um indicador com ícone circular e animação discreta."""
+    st.markdown(
+        f'''<div class="fv-indicator-card">
+            <div class="fv-indicator-icon {escape(str(classe_icone))}" aria-hidden="true">{escape(str(icone))}</div>
+            <div class="fv-indicator-label">{escape(str(titulo))}</div>
+            <div class="fv-indicator-value">{escape(str(valor))}</div>
+            <div class="fv-indicator-description">{escape(str(descricao))}</div>
+        </div>''',
+        unsafe_allow_html=True
     )
-    if raw["Data e Hora"].isna().all():
-        raw["Data e Hora"] = pd.to_datetime(raw["Data e Hora"], dayfirst=True, errors="coerce")
-    raw = raw.dropna(subset=["Data e Hora"]).copy()
 
-    for col in raw.columns:
-        if col == "Data e Hora":
-            continue
-        if raw[col].dtype == "object":
-            cleaned = (
-                raw[col].astype(str)
-                .str.strip()
-                .replace({"": np.nan, "nan": np.nan, "None": np.nan, "-": np.nan})
-                .str.replace(",", ".", regex=False)
-            )
-            raw[col] = pd.to_numeric(cleaned, errors="coerce")
-        else:
-            raw[col] = pd.to_numeric(raw[col], errors="coerce")
 
-    raw = raw.sort_values("Data e Hora").reset_index(drop=True)
-
-    # Os dados fornecidos estão organizados em intervalos de 15 minutos.
-    if "PV Module Power (W)" in raw.columns:
-        raw["Energia estimada (kWh)"] = raw["PV Module Power (W)"].clip(lower=0) * INTERVAL_HOURS / 1000
+def exibir_grafico(fig):
+    """Padroniza somente a aparência dos gráficos; não altera dados ou séries."""
+    tema_visual = st.session_state.get("tema_dashboard", "Escuro suave")
+    if tema_visual == "Claro suave":
+        papel, area, texto = "#F5F8F2", "#F0F5EE", "#30483A"
+        grade, hover, template = "#DCE6DC", "#FFFFFF", "plotly_white"
     else:
-        raw["Energia estimada (kWh)"] = np.nan
+        papel, area, texto = "#22372D", "#1D3027", "#EAF3EB"
+        grade, hover, template = "#3A5144", "#30473A", "plotly_dark"
 
-    if "G" in raw.columns:
-        raw["Irradiação estimada (kWh/m²)"] = raw["G"].clip(lower=0) * INTERVAL_HOURS / 1000
-    else:
-        raw["Irradiação estimada (kWh/m²)"] = np.nan
-
-    raw["Data"] = raw["Data e Hora"].dt.normalize()
-    raw["Hora"] = raw["Data e Hora"].dt.strftime("%H:%M")
-    raw["Ano"] = raw["Data e Hora"].dt.year.astype(int)
-    raw["MesNum"] = raw["Data e Hora"].dt.month.astype(int)
-    raw["AnoMes"] = raw["Data e Hora"].dt.to_period("M").astype(str)
-    raw["Dia"] = raw["Data e Hora"].dt.day.astype(int)
-    return raw
-
-
-def fmt_num(value: object, decimals: int = 1, suffix: str = "") -> str:
-    """Formata número no padrão brasileiro."""
-    try:
-        if pd.isna(value) or not np.isfinite(float(value)):
-            return "—"
-        number = f"{float(value):,.{decimals}f}"
-        number = number.replace(",", "X").replace(".", ",").replace("X", ".")
-        return f"{number}{suffix}"
-    except (TypeError, ValueError):
-        return "—"
-
-
-def variable_label(col: str) -> str:
-    if col in VARIABLE_LABELS:
-        return VARIABLE_LABELS[col]
-    return col
-
-
-def month_label(period_text: str, include_year: bool = True) -> str:
-    try:
-        period = pd.Period(period_text, freq="M")
-        name = MONTHS_PT[period.month]
-        return f"{name} de {period.year}" if include_year else name
-    except Exception:
-        return str(period_text)
-
-
-def date_label(value: object) -> str:
-    try:
-        return pd.Timestamp(value).strftime("%d/%m/%Y")
-    except Exception:
-        return str(value)
-
-
-def get_numeric_columns(df: pd.DataFrame) -> list[str]:
-    excluded = {"Ano", "MesNum", "Dia"}
-    return [
-        c for c in df.select_dtypes(include=[np.number]).columns
-        if c not in excluded
-    ]
-
-
-def valid_temperature(series: pd.Series) -> pd.Series:
-    return series.where(series.between(TEMP_MIN_VALID, TEMP_MAX_VALID))
-
-
-def dark_figure(fig: go.Figure, height: int = 330, show_legend: bool = True) -> go.Figure:
     fig.update_layout(
-        template="plotly_dark",
-        height=height,
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
-        font=dict(color="#dceaff", family="Arial, sans-serif", size=11),
-        margin=dict(l=12, r=12, t=14, b=10),
-        legend=dict(
-            orientation="h", yanchor="bottom", y=1.02,
-            xanchor="right", x=1, font=dict(size=10),
-        ) if show_legend else dict(visible=False),
-        hoverlabel=dict(
-            bgcolor="#0b2148", bordercolor="#2a82ca",
-            font=dict(color="#ffffff", size=12),
-        ),
+        template=template,
+        paper_bgcolor=papel,
+        plot_bgcolor=area,
+        font=dict(family="Inter, Arial, sans-serif", color=texto, size=12),
+        title_font=dict(color=texto, size=16),
+        legend=dict(font=dict(color=texto), bgcolor="rgba(0,0,0,0)"),
+        hoverlabel=dict(bgcolor=hover, font=dict(color=texto)),
+        # Reserva uma faixa superior para o título e outra para a barra de ferramentas.
+        margin=dict(l=18, r=18, t=104, b=24),
+        title=dict(x=0.02, y=0.99, xanchor="left", yanchor="top"),
     )
     fig.update_xaxes(
-        gridcolor=COLORS["grid"], zerolinecolor=COLORS["grid"],
-        linecolor="rgba(135,170,220,.2)", tickfont=dict(color="#b8cbe6"),
+        gridcolor=grade,
+        linecolor=grade,
+        zerolinecolor=grade,
+        tickfont=dict(color=texto),
+        title_font=dict(color=texto),
     )
     fig.update_yaxes(
-        gridcolor=COLORS["grid"], zerolinecolor=COLORS["grid"],
-        linecolor="rgba(135,170,220,.2)", tickfont=dict(color="#b8cbe6"),
+        gridcolor=grade,
+        linecolor=grade,
+        zerolinecolor=grade,
+        tickfont=dict(color=texto),
+        title_font=dict(color=texto),
     )
+    st.plotly_chart(
+        fig,
+        use_container_width=True,
+        config={
+            "displayModeBar": True,
+            "displaylogo": False,
+            "responsive": True,
+            "modeBarButtonsToRemove": ["select2d", "lasso2d"],
+        },
+    )
+
+@st.cache_data(show_spinner=False)
+def load_and_clean_data(file_bytes: bytes, file_name: str):
+    """Lê, normaliza e prepara os dados da planilha enviada."""
+    try:
+        buffer = io.BytesIO(file_bytes)
+        nome = file_name.lower()
+
+        if nome.endswith('.csv'):
+            # Primeiro tenta o padrão mais comum em planilhas brasileiras.
+            df = pd.read_csv(
+                buffer,
+                sep=';',
+                decimal=',',
+                encoding='utf-8-sig'
+            )
+
+            # Se tudo veio em uma coluna, tenta CSV separado por vírgula.
+            if len(df.columns) == 1:
+                buffer.seek(0)
+                df = pd.read_csv(
+                    buffer,
+                    sep=',',
+                    decimal='.',
+                    encoding='utf-8-sig'
+                )
+        else:
+            df = pd.read_excel(buffer)
+
+        if df.empty:
+            st.error("A planilha foi lida, mas não contém linhas de dados.")
+            return None, None
+
+        # Localiza a primeira coluna que aparenta conter data/hora.
+        col_data = [
+            col for col in df.columns
+            if any(termo in str(col).lower() for termo in ('data', 'hora', 'date', 'time'))
+        ]
+        if not col_data:
+            st.error("Não foi possível identificar a coluna de Data e Hora.")
+            return None, None
+
+        data_col = col_data[0]
+        try:
+            df[data_col] = pd.to_datetime(
+                df[data_col], dayfirst=True, format='mixed', errors='coerce'
+            )
+        except (TypeError, ValueError):
+            # Compatibilidade com versões de pandas que não aceitam format='mixed'.
+            df[data_col] = pd.to_datetime(
+                df[data_col], dayfirst=True, errors='coerce'
+            )
+
+        df = (
+            df.dropna(subset=[data_col])
+              .sort_values(by=data_col)
+              .reset_index(drop=True)
+        )
+        if df.empty:
+            st.error("Nenhuma data/hora válida foi encontrada na planilha.")
+            return None, None
+
+        # Componentes de data usados nos filtros e agrupamentos.
+        df['Ano_Num'] = df[data_col].dt.year
+        df['Mes_Num'] = df[data_col].dt.month
+        df['Dia_Data'] = df[data_col].dt.date
+        df['Hora_Tempo'] = df[data_col].dt.time
+        df['Dia_Do_Mes'] = df[data_col].dt.day
+        df['Ano_Mes_Sort'] = df[data_col].dt.to_period('M').dt.to_timestamp()
+
+        df['Semestre_Num'] = df['Mes_Num'].apply(lambda mes: 1 if mes <= 6 else 2)
+        df['Semestre_Nome'] = df['Semestre_Num'].astype(str) + 'º Semestre'
+
+        meses_pt = {
+            1: 'Jan', 2: 'Fev', 3: 'Mar', 4: 'Abr', 5: 'Mai', 6: 'Jun',
+            7: 'Jul', 8: 'Ago', 9: 'Set', 10: 'Out', 11: 'Nov', 12: 'Dez'
+        }
+        df['Nome_Mes_Formatado'] = df['Mes_Num'].map(meses_pt).fillna('Indefinido')
+        df['Ano_Mes_Texto'] = df['Nome_Mes_Formatado'] + '/' + df['Ano_Num'].astype(str)
+
+        cols_reservadas = {
+            data_col, 'Ano_Num', 'Mes_Num', 'Dia_Data', 'Hora_Tempo',
+            'Dia_Do_Mes', 'Nome_Mes_Formatado', 'Semestre_Num',
+            'Semestre_Nome', 'Ano_Mes_Sort', 'Ano_Mes_Texto'
+        }
+
+        # Converte as grandezas para números sem trocar espaços por pontos.
+        for col in df.columns:
+            if col in cols_reservadas or pd.api.types.is_numeric_dtype(df[col]):
+                continue
+
+            valores = df[col].astype('string').str.strip()
+            valores = valores.str.replace('\u00a0', '', regex=False)
+            valores = valores.str.replace(' ', '', regex=False)
+
+            # Trata números no padrão brasileiro, por exemplo: 1.234,56.
+            tem_virgula = valores.str.contains(',', na=False)
+            valores.loc[tem_virgula] = (
+                valores.loc[tem_virgula]
+                .str.replace('.', '', regex=False)
+                .str.replace(',', '.', regex=False)
+            )
+            df[col] = pd.to_numeric(valores, errors='coerce')
+
+        var_cols = [col for col in df.columns if col not in cols_reservadas]
+        if not var_cols:
+            st.error("Não encontrei colunas numéricas para gerar os indicadores e gráficos.")
+            return None, None
+
+        return df, data_col
+
+    except Exception as e:
+        st.error(f"Erro ao processar o arquivo: {e}")
+        return None, None
+
+def criar_grafico_base(df, x_col, y_col, titulo, tipo_grafico, cor='#2980B9'):
+    if tipo_grafico == "Linhas":
+        fig = px.line(df, x=x_col, y=y_col, title=titulo, color_discrete_sequence=[cor])
+    elif tipo_grafico == "Colunas":
+        fig = px.bar(df, x=x_col, y=y_col, title=titulo, color_discrete_sequence=[cor])
+    elif tipo_grafico == "Pontos":
+        fig = px.scatter(df, x=x_col, y=y_col, title=titulo, color_discrete_sequence=[cor])
+    else:
+        fig = px.line(df, x=x_col, y=y_col, markers=True, title=titulo, color_discrete_sequence=[cor])
+    
+    fig.update_layout(hovermode="x unified", margin=dict(l=15, r=15, t=35, b=15))
     return fig
 
 
-def render_metric_card(icon: str, title: str, value: str, foot: str, color: str) -> None:
-    st.markdown(
-        f"""
-        <div class="metric-card" style="--accent:{color};--icon-bg:{color}22;--glow:{color}35">
-          <div class="metric-top">
-            <div class="metric-icon">{icon}</div>
-            <div>
-              <div class="metric-label">{html.escape(title)}</div>
-              <div class="metric-value">{html.escape(value)}</div>
-            </div>
-          </div>
-          <div class="metric-foot">{html.escape(foot)}</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-def render_panel_title(icon: str, title: str, subtitle: Optional[str] = None) -> None:
-    sub = f'<div class="panel-subtitle">{html.escape(subtitle)}</div>' if subtitle else ""
-    st.markdown(
-        f'<div class="panel-title">{icon} {html.escape(title)}</div>{sub}',
-        unsafe_allow_html=True,
-    )
-
-
-def solar_condition(irradiance: float) -> tuple[str, str]:
-    if not np.isfinite(irradiance):
-        return "🌤️", "Sem leitura de irradiância"
-    if irradiance < 250:
-        return "☁️", "Baixa irradiância média"
-    if irradiance < 650:
-        return "⛅", "Sol entre nuvens"
-    return "☀️", "Alta irradiância média"
-
-
-def apply_period_filters(
-    df: pd.DataFrame,
-    selected_year: str,
-    selected_month: str,
-    selected_day: str,
-) -> pd.DataFrame:
-    filtered = df.copy()
-    if selected_year != "Todos":
-        filtered = filtered[filtered["Ano"] == int(selected_year)]
-    if selected_month != "Todos":
-        filtered = filtered[filtered["AnoMes"] == selected_month]
-    if selected_day != "Todos":
-        filtered = filtered[filtered["Data"].dt.strftime("%Y-%m-%d") == selected_day]
-    return filtered.copy()
-
-
-def daily_energy_table(data: pd.DataFrame) -> pd.DataFrame:
-    if data.empty:
-        return pd.DataFrame(columns=["Data", "Energia", "Irradiacao"])
-    return (
-        data.groupby("Data", as_index=False)
-        .agg(
-            Energia=("Energia estimada (kWh)", lambda s: s.sum(min_count=1)),
-            Irradiacao=("Irradiação estimada (kWh/m²)", lambda s: s.sum(min_count=1)),
-        )
-        .sort_values("Data")
-    )
-
-
-def render_hero(data: pd.DataFrame) -> None:
-    irradiance = data["G"].mean() if "G" in data.columns and not data.empty else np.nan
-    ambient = valid_temperature(data["Temp_Ambiente"]).mean() if "Temp_Ambiente" in data.columns and not data.empty else np.nan
-    module = valid_temperature(data["Temp_T_FVF"]).mean() if "Temp_T_FVF" in data.columns and not data.empty else np.nan
-    icon, condition = solar_condition(float(irradiance) if pd.notna(irradiance) else np.nan)
-
-    if data.empty:
-        period_text = "Nenhum registro no período"
-    else:
-        start = data["Data e Hora"].min().strftime("%d/%m/%Y")
-        end = data["Data e Hora"].max().strftime("%d/%m/%Y")
-        period_text = start if start == end else f"{start} até {end}"
-
-    st.markdown(
-        f"""
-        <div class="hero">
-          <div class="hero-content">
-            <div class="hero-title">Bem-vindo ao <span>Dashboard!</span></div>
-            <div class="hero-subtitle">Acompanhe e explore o desempenho da sua usina fotovoltaica.</div>
-            <div class="hero-rule"></div>
-            <div style="color:#aec9eb;font-size:.77rem;margin-top:12px">PERÍODO ANALISADO · {html.escape(period_text)}</div>
-          </div>
-          <div class="hero-weather">
-            <div class="hero-weather-main">
-              <div class="hero-weather-icon">{icon}</div>
-              <div>
-                <div class="hero-weather-value">{fmt_num(irradiance, 0, ' W/m²')}</div>
-                <div class="hero-weather-caption">{html.escape(condition)}</div>
-              </div>
-            </div>
-            <div class="hero-weather-line"><span>🌡️ Temp. ambiente</span><strong>{fmt_num(ambient, 1, ' °C')}</strong></div>
-            <div class="hero-weather-line"><span>🔆 Temp. T_FVF</span><strong>{fmt_num(module, 1, ' °C')}</strong></div>
-          </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-def render_main_chart(data: pd.DataFrame, chart_mode: str, selected_day: str) -> None:
-    if data.empty:
-        st.info("Não há dados para os filtros selecionados.")
-        return
-
-    if chart_mode == "Automático":
-        if selected_day != "Todos":
-            mode = "Intradiário"
-        elif data["AnoMes"].nunique() == 1:
-            mode = "Diário"
-        else:
-            mode = "Mensal"
-    else:
-        mode = chart_mode
-
-    fig = go.Figure()
-    if mode == "Intradiário":
-        plot_data = data.dropna(subset=["PV Module Power (W)"]).copy()
-        if plot_data.empty:
-            st.warning("Não há leituras de potência válidas nesse período.")
-            return
-        if selected_day == "Todos":
-            # Quando vários dias estão selecionados, mostra a média de cada horário.
-            plot_data = plot_data.groupby("Hora", as_index=False)["PV Module Power (W)"].mean()
-            x_values = plot_data["Hora"]
-            hover = "%{x}<br>Potência média: %{y:.3f} kW<extra></extra>"
-            title = "Perfil médio de potência por horário"
-        else:
-            plot_data = plot_data.sort_values("Data e Hora")
-            x_values = plot_data["Data e Hora"]
-            hover = "%{x|%d/%m %H:%M}<br>Potência: %{y:.3f} kW<extra></extra>"
-            title = "Potência ao longo do dia"
-        fig.add_trace(go.Scatter(
-            x=x_values, y=plot_data["PV Module Power (W)"] / 1000,
-            mode="lines+markers", name="Potência",
-            line=dict(color=COLORS["blue"], width=3, shape="spline"),
-            marker=dict(size=5, color=COLORS["cyan"]),
-            fill="tozeroy", fillcolor="rgba(18,168,255,.17)",
-            hovertemplate=hover,
-        ))
-        x_title = "Horário"
-        y_title = "Potência (kW)"
-    elif mode == "Diário":
-        daily = daily_energy_table(data)
-        fig.add_trace(go.Scatter(
-            x=daily["Data"], y=daily["Energia"], mode="lines+markers",
-            name="Energia diária", line=dict(color=COLORS["blue"], width=3, shape="spline"),
-            marker=dict(size=6, color=COLORS["cyan"]),
-            fill="tozeroy", fillcolor="rgba(18,168,255,.16)",
-            hovertemplate="%{x|%d/%m/%Y}<br>Energia estimada: %{y:.3f} kWh<extra></extra>",
-        ))
-        title = "Geração diária no período"
-        x_title = "Data"
-        y_title = "Energia estimada (kWh)"
-    else:
-        monthly = data.groupby("AnoMes", as_index=False).agg(
-            Energia=("Energia estimada (kWh)", "sum")
-        ).sort_values("AnoMes")
-        monthly["Mês"] = monthly["AnoMes"].map(lambda x: month_label(x, include_year=True))
-        fig.add_trace(go.Bar(
-            x=monthly["Mês"], y=monthly["Energia"], name="Energia mensal",
-            marker=dict(color=COLORS["blue"], line=dict(color=COLORS["cyan"], width=1)),
-            hovertemplate="%{x}<br>Energia estimada: %{y:.2f} kWh<extra></extra>",
-        ))
-        title = "Energia acumulada por mês"
-        x_title = "Mês"
-        y_title = "Energia estimada (kWh)"
-
-    fig.update_layout(title=dict(text=title, x=0.02, font=dict(size=15, color="#f1f6ff")))
-    fig.update_xaxes(title=x_title)
-    fig.update_yaxes(title=y_title, rangemode="tozero")
-    dark_figure(fig, height=335, show_legend=False)
-    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": True, "responsive": True})
-
-
-def render_period_comparison(df_all: pd.DataFrame, data_scope: pd.DataFrame, selected_month: str) -> None:
-    fig = go.Figure()
-    if selected_month != "Todos":
-        current_period = pd.Period(selected_month, freq="M")
-        previous_key = str(current_period - 1)
-        current_data = df_all[df_all["AnoMes"] == selected_month]
-        previous_data = df_all[df_all["AnoMes"] == previous_key]
-        current_daily = daily_energy_table(current_data)
-        previous_daily = daily_energy_table(previous_data)
-
-        if not previous_daily.empty:
-            previous_daily["Dia"] = previous_daily["Data"].dt.day
-            fig.add_trace(go.Bar(
-                x=previous_daily["Dia"], y=previous_daily["Energia"],
-                name=month_label(previous_key, False),
-                marker_color="rgba(124,145,179,.48)",
-                hovertemplate="Dia %{x}<br>%{y:.2f} kWh<extra></extra>",
-            ))
-        if not current_daily.empty:
-            current_daily["Dia"] = current_daily["Data"].dt.day
-            fig.add_trace(go.Bar(
-                x=current_daily["Dia"], y=current_daily["Energia"],
-                name=month_label(selected_month, False),
-                marker_color=COLORS["blue"],
-                hovertemplate="Dia %{x}<br>%{y:.2f} kWh<extra></extra>",
-            ))
-        chart_title = f"Comparativo diário · {month_label(selected_month)}"
-        fig.update_xaxes(title="Dia do mês", dtick=2)
-    else:
-        monthly = data_scope.groupby("AnoMes", as_index=False).agg(
-            Energia=("Energia estimada (kWh)", "sum")
-        ).sort_values("AnoMes")
-        monthly["Mês"] = monthly["AnoMes"].map(lambda x: month_label(x, True))
-        fig.add_trace(go.Bar(
-            x=monthly["Mês"], y=monthly["Energia"], name="Energia estimada",
-            marker=dict(color=COLORS["blue"], line=dict(color=COLORS["cyan"], width=1)),
-            hovertemplate="%{x}<br>%{y:.2f} kWh<extra></extra>",
-        ))
-        chart_title = "Comparativo mensal do período"
-        fig.update_xaxes(title="Mês", tickangle=-25)
-
-    if not fig.data:
-        st.info("Não há dados suficientes para montar o comparativo.")
-        return
-    fig.update_layout(
-        title=dict(text=chart_title, x=0.02, font=dict(size=15, color="#f1f6ff")),
-        barmode="group",
-    )
-    fig.update_yaxes(title="Energia estimada (kWh)", rangemode="tozero")
-    dark_figure(fig, height=335, show_legend=True)
-    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": True, "responsive": True})
-
-
-def render_gauge_panel(scope: pd.DataFrame) -> None:
-    n_days = max(scope["Data"].nunique(), 1)
-    expected = n_days * EXPECTED_SAMPLES_PER_DAY
-
-    def coverage(col: str, clean_temp: bool = False) -> float:
-        if col not in scope.columns:
-            return 0.0
-        series = scope[col]
-        if clean_temp:
-            series = valid_temperature(series)
-        return float(np.clip(series.notna().sum() / expected * 100, 0, 100))
-
-    values = [
-        ("Potência", coverage("PV Module Power (W)"), COLORS["blue"]),
-        ("Irradiância", coverage("G"), COLORS["green"]),
-        ("Temperatura", coverage("Temp_Ambiente", clean_temp=True), COLORS["orange"]),
-    ]
-    cols = st.columns(3)
-    for i, (label, value, color) in enumerate(values):
-        fig = go.Figure(go.Indicator(
-            mode="gauge+number", value=value,
-            number={"suffix": "%", "font": {"size": 19, "color": "#f3f8ff"}},
-            title={"text": label, "font": {"size": 11, "color": "#dbe9ff"}},
-            gauge={
-                "axis": {"range": [0, 100], "visible": False},
-                "bar": {"color": color, "thickness": .24},
-                "bgcolor": "rgba(70,98,143,.18)",
-                "borderwidth": 0,
-                "steps": [{"range": [0, 100], "color": "rgba(88,119,167,.16)"}],
-            },
-        ))
-        dark_figure(fig, height=145, show_legend=False)
-        fig.update_layout(margin=dict(l=5, r=5, t=19, b=0))
-        with cols[i]:
-            st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False, "responsive": True})
-
-
-def render_environment_panel(scope: pd.DataFrame) -> None:
-    irradiance = scope["G"].mean() if "G" in scope.columns else np.nan
-    ambient = valid_temperature(scope["Temp_Ambiente"]).mean() if "Temp_Ambiente" in scope.columns else np.nan
-    module = valid_temperature(scope["Temp_T_FVF"]).mean() if "Temp_T_FVF" in scope.columns else np.nan
-    wind = scope["Anemometro (Vw)"].mean() if "Anemometro (Vw)" in scope.columns else np.nan
-    icon, condition = solar_condition(float(irradiance) if pd.notna(irradiance) else np.nan)
-
-    st.markdown(
-        f"""
-        <div class="env-row"><div class="env-icon">{icon}</div><div><div class="env-label">Irradiância média · {html.escape(condition)}</div><div class="env-value">{fmt_num(irradiance, 1, ' W/m²')}</div></div></div>
-        <div class="env-row"><div class="env-icon">🌡️</div><div><div class="env-label">Temperatura ambiente*</div><div class="env-value">{fmt_num(ambient, 1, ' °C')}</div></div></div>
-        <div class="env-row"><div class="env-icon">🔆</div><div><div class="env-label">Temperatura T_FVF*</div><div class="env-value">{fmt_num(module, 1, ' °C')}</div></div></div>
-        <div class="env-row"><div class="env-icon">💨</div><div><div class="env-label">Anemômetro (Vw)</div><div class="env-value">{fmt_num(wind, 2)}</div></div></div>
-        <div class="small-note">*Média sem leituras fora da faixa de -10 a 85 °C.</div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-def render_generation_deviation(df_all: pd.DataFrame, scope: pd.DataFrame, selected_day: str) -> None:
-    daily_scope = daily_energy_table(scope).dropna(subset=["Energia"])
-    if daily_scope.empty:
-        st.markdown('<div class="big-deviation">—</div><div class="small-note">Sem dados para calcular a referência.</div>', unsafe_allow_html=True)
-        return
-
-    if selected_day != "Todos":
-        target_date = pd.Timestamp(selected_day)
-        target_rows = daily_scope[daily_scope["Data"] == target_date]
-        target_energy = float(target_rows["Energia"].iloc[0]) if not target_rows.empty else np.nan
-        same_month = df_all[df_all["Data"].dt.to_period("M") == target_date.to_period("M")]
-        reference = daily_energy_table(same_month)["Energia"].median()
-        description = f"Comparação do dia com a mediana diária de {MONTHS_PT[target_date.month]}"
-    else:
-        target_energy = float(daily_scope["Energia"].mean())
-        reference = float(daily_scope["Energia"].median())
-        description = "Média diária do período em relação à mediana diária do próprio período"
-
-    if pd.isna(reference) or reference <= 0 or pd.isna(target_energy):
-        st.markdown('<div class="big-deviation">—</div><div class="small-note">Referência indisponível ou igual a zero.</div>', unsafe_allow_html=True)
-        return
-
-    deviation = (target_energy / reference - 1) * 100
-    class_name = "big-deviation" if deviation >= 0 else "big-deviation negative-deviation"
-    arrow = "↑" if deviation >= 0 else "↓"
-    status = "Acima da referência" if deviation >= 0 else "Abaixo da referência"
-    st.markdown(
-        f"""
-        <div class="{class_name}">{deviation:+.1f}% {arrow}</div>
-        <div style="color:#b9cce8;font-size:.78rem;margin-top:5px">{html.escape(description)}</div>
-        <div style="color:#e9f3ff;font-size:.90rem;font-weight:700;margin-top:12px">{status}</div>
-        <div class="small-note" style="margin-top:4px">Valor analisado: {fmt_num(target_energy, 2, ' kWh/dia')} · Referência: {fmt_num(reference, 2, ' kWh/dia')}</div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-# -----------------------------------------------------------------------------
-# PÁGINAS DO DASHBOARD
-# -----------------------------------------------------------------------------
-
-def overview_page(
-    df_all: pd.DataFrame,
-    scope: pd.DataFrame,
-    selected_year: str,
-    selected_month: str,
-    selected_day: str,
-) -> None:
-    render_hero(scope)
-
-    energy = scope["Energia estimada (kWh)"].sum(min_count=1)
-    irradiance = scope["G"].mean() if "G" in scope.columns else np.nan
-    avg_power = scope["PV Module Power (W)"].mean() / 1000 if "PV Module Power (W)" in scope.columns else np.nan
-    total_energy = df_all["Energia estimada (kWh)"].sum(min_count=1)
-    n_days = scope["Data"].nunique()
-
-    c1, c2, c3, c4 = st.columns(4, gap="small")
-    with c1:
-        render_metric_card("⚡", "Energia no período", fmt_num(energy, 2, " kWh"), f"Estimativa para {n_days} dia(s)", COLORS["blue"])
-    with c2:
-        render_metric_card("☀️", "Irradiância média", fmt_num(irradiance, 1, " W/m²"), "Média das leituras válidas de G", COLORS["orange"])
-    with c3:
-        render_metric_card("◉", "Potência média", fmt_num(avg_power, 3, " kW"), "Média da potência medida no módulo", COLORS["green"])
-    with c4:
-        render_metric_card("▥", "Energia total da base", fmt_num(total_energy, 2, " kWh"), "Soma estimada de todos os registros", COLORS["purple"])
-
-    st.markdown('<div class="section-gap"></div>', unsafe_allow_html=True)
-    chart_col, compare_col = st.columns([1.55, 1], gap="medium")
-    with chart_col:
-        with st.container(border=True):
-            render_panel_title("📈", "Geração ao longo do período", "Escolha a granularidade para visualizar a evolução")
-            chart_mode = st.radio(
-                "Granularidade do gráfico",
-                ["Automático", "Intradiário", "Diário", "Mensal"],
-                horizontal=True,
-                label_visibility="collapsed",
-                key="overview_chart_mode",
-            )
-            render_main_chart(scope, chart_mode, selected_day)
-    with compare_col:
-        with st.container(border=True):
-            render_panel_title("📊", "Comparativo de geração", "Energia estimada por dia ou por mês")
-            render_period_comparison(df_all, scope, selected_month)
-
-    st.markdown('<div class="section-gap"></div>', unsafe_allow_html=True)
-    g1, g2, g3 = st.columns([1.22, 1.05, 0.92], gap="medium")
-    with g1:
-        with st.container(border=True):
-            render_panel_title("📊", "Qualidade dos registros", "Percentual de amostras válidas em relação às 37 esperadas por dia")
-            render_gauge_panel(scope)
-    with g2:
-        with st.container(border=True):
-            render_panel_title("🌤️", "Condições ambientais", "Resumo das medições no período")
-            render_environment_panel(scope)
-    with g3:
-        with st.container(border=True):
-            render_panel_title("📉", "Variação da geração", "Comparação com uma referência mediana")
-            render_generation_deviation(df_all, scope, selected_day)
-
+def exibir_condicoes_termicas(df, variavel_y, irrad_col):
+    """Exibe métricas térmicas em visão diária ou mensal."""
+    st.markdown(f"### 🌡️ Condições térmicas — {variavel_y}")
     st.caption(
-        "A energia e a irradiação são estimativas calculadas para intervalos de 15 minutos. "
-        "Leituras ausentes não são substituídas por zero; por isso, períodos com falhas de medição "
-        "podem apresentar totais inferiores ao valor real."
+        "Os símbolos de sol e nuvens representam as condições de irradiância medidas pela própria planta; "
+        "não são uma previsão meteorológica."
     )
 
-
-def analysis_page(scope: pd.DataFrame, numeric_columns: list[str]) -> None:
-    st.markdown(
-        '<div class="page-heading"><h2>🔬 Análises detalhadas</h2><p>Explore qualquer variável numérica da planilha, observe sua evolução e consulte as estatísticas.</p></div>',
-        unsafe_allow_html=True,
+    periodo_termico = st.radio(
+        "Visualização das métricas térmicas:",
+        options=["Diária", "Mensal"],
+        horizontal=True,
+        key="periodo_condicoes_termicas_topo"
     )
-    if not numeric_columns:
-        st.warning("Não foram encontradas colunas numéricas para analisar.")
-        return
 
-    defaults = "PV Module Power (W)" if "PV Module Power (W)" in numeric_columns else numeric_columns[0]
-    top1, top2, top3 = st.columns([1.5, 1, 1])
-    with top1:
-        variable = st.selectbox(
-            "Variável para analisar",
-            numeric_columns,
-            index=numeric_columns.index(defaults),
-            format_func=variable_label,
+    if periodo_termico == "Diária":
+        dias_temperatura = sorted(df['Dia_Data'].dropna().unique())
+        if not dias_temperatura:
+            st.info("Não há datas disponíveis para contextualizar a temperatura.")
+            return
+
+        dia_temperatura = st.selectbox(
+            "Dia para contextualizar a temperatura:",
+            options=dias_temperatura,
+            index=len(dias_temperatura) - 1,
+            format_func=lambda d: d.strftime('%d/%m/%Y'),
+            key="dia_contexto_temperatura_topo"
         )
-    with top2:
-        resolution = st.selectbox("Resolução", ["Dados de 15 min", "Média horária", "Média diária", "Média mensal"])
-    with top3:
-        show_raw_extremes = st.checkbox("Manter valores extremos", value=True, help="Desmarque para ocultar valores de temperatura acima de 80 °C nesta análise.")
+        df_temp_contexto = df[df['Dia_Data'] == dia_temperatura]
+        periodo_label = dia_temperatura.strftime('%d/%m/%Y')
+        periodo_irrad_label = "Irradiância média com luz no dia"
 
-    data = scope[["Data e Hora", "Data", "Hora", "AnoMes", variable]].copy()
-    data[variable] = pd.to_numeric(data[variable], errors="coerce")
-    is_temperature = variable in TEMP_COLUMNS
-    removed_count = 0
-    if is_temperature and not show_raw_extremes:
-        before = data[variable].notna().sum()
-        data[variable] = data[variable].where(data[variable].between(TEMP_MIN_VALID, TEMP_MAX_VALID))
-        removed_count = int(before - data[variable].notna().sum())
-
-    data = data.dropna(subset=[variable]).copy()
-    if data.empty:
-        st.warning("A variável não possui valores válidos no período selecionado.")
-        return
-
-    if resolution == "Dados de 15 min":
-        plot_data = data
-        x = "Data e Hora"
-        y = variable
-        agg_label = "Leitura"
-    elif resolution == "Média horária":
-        plot_data = data.set_index("Data e Hora").resample("h")[variable].mean().dropna().reset_index()
-        x = "Data e Hora"
-        y = variable
-        agg_label = "Média horária"
-    elif resolution == "Média diária":
-        plot_data = data.groupby("Data", as_index=False)[variable].mean()
-        x = "Data"
-        y = variable
-        agg_label = "Média diária"
     else:
-        plot_data = data.groupby("AnoMes", as_index=False)[variable].mean().sort_values("AnoMes")
-        plot_data["Mês"] = plot_data["AnoMes"].map(lambda v: month_label(v, True))
-        x = "Mês"
-        y = variable
-        agg_label = "Média mensal"
+        meses_temperatura = (
+            df[['Ano_Mes_Sort', 'Ano_Mes_Texto']]
+            .dropna()
+            .drop_duplicates()
+            .sort_values('Ano_Mes_Sort')
+        )
+        if meses_temperatura.empty:
+            st.info("Não há meses disponíveis para contextualizar a temperatura.")
+            return
 
-    mean_value = data[variable].mean()
-    min_value = data[variable].min()
-    max_value = data[variable].max()
-    std_value = data[variable].std()
-    valid_count = int(data[variable].notna().sum())
-    missing_count = int(scope[variable].isna().sum()) if variable in scope.columns else 0
+        mapa_meses = dict(zip(meses_temperatura['Ano_Mes_Sort'], meses_temperatura['Ano_Mes_Texto']))
+        meses_opcoes = meses_temperatura['Ano_Mes_Sort'].tolist()
+        mes_temperatura = st.selectbox(
+            "Mês para contextualizar a temperatura:",
+            options=meses_opcoes,
+            index=len(meses_opcoes) - 1,
+            format_func=lambda mes: mapa_meses[mes],
+            key="mes_contexto_temperatura_topo"
+        )
+        df_temp_contexto = df[df['Ano_Mes_Sort'] == mes_temperatura]
+        periodo_label = mapa_meses[mes_temperatura]
+        periodo_irrad_label = "Irradiância média com luz no mês"
 
-    stat_cols = st.columns(5)
-    stat_items = [
-        ("Média", fmt_num(mean_value, 2)),
-        ("Mínimo", fmt_num(min_value, 2)),
-        ("Máximo", fmt_num(max_value, 2)),
-        ("Desvio padrão", fmt_num(std_value, 2)),
-        ("Leituras válidas", f"{valid_count:,}".replace(",", ".")),
-    ]
-    for col, (label, value) in zip(stat_cols, stat_items):
-        with col:
+    serie_temp = pd.to_numeric(df_temp_contexto[variavel_y], errors='coerce').dropna()
+    media_temp = serie_temp.mean() if not serie_temp.empty else None
+    maxima_temp = serie_temp.max() if not serie_temp.empty else None
+
+    irradiancia_media_periodo = None
+    if irrad_col:
+        serie_irrad = pd.to_numeric(df_temp_contexto[irrad_col], errors='coerce')
+        serie_irrad_luz = serie_irrad[serie_irrad >= 100].dropna()
+        if not serie_irrad_luz.empty:
+            irradiancia_media_periodo = serie_irrad_luz.mean()
+
+    if irradiancia_media_periodo is not None:
+        if irradiancia_media_periodo >= 600:
+            icone_ceu = "☀️"
+            texto_ceu = "Irradiância elevada durante os períodos de luz"
+        elif irradiancia_media_periodo >= 250:
+            icone_ceu = "⛅"
+            texto_ceu = "Irradiância intermediária durante os períodos de luz"
+        else:
+            icone_ceu = "☁️"
+            texto_ceu = "Irradiância reduzida durante os períodos de luz"
+        texto_irrad = f"{periodo_irrad_label}: {irradiancia_media_periodo:.1f} W/m²"
+    else:
+        icone_ceu = "🌤️"
+        texto_ceu = "Sem irradiância suficiente para caracterizar visualmente o céu"
+        texto_irrad = "Irradiância não disponível neste período"
+
+    with st.container(border=True):
+        t1, t2 = st.columns(2)
+        with t1:
+            valor_media = f"{media_temp:.1f} °C" if media_temp is not None else "N/D"
             st.markdown(
-                f'<div class="metric-card" style="min-height:90px"><div class="metric-label">{html.escape(label)}</div><div class="metric-value">{html.escape(value)}</div></div>',
-                unsafe_allow_html=True,
+                f'<div class="temperature-panel"><div class="temperature-icon">🌡️</div>'
+                f'<div class="temperature-sub">Temperatura média do período</div>'
+                f'<div class="temperature-main">{valor_media}</div>'
+                f'<div class="temperature-sub">{variavel_y}</div></div>',
+                unsafe_allow_html=True
+            )
+        with t2:
+            valor_max = f"{maxima_temp:.1f} °C" if maxima_temp is not None else "N/D"
+            st.markdown(
+                f'<div class="temperature-panel"><div class="temperature-icon">🔥</div>'
+                f'<div class="temperature-sub">Temperatura máxima do período</div>'
+                f'<div class="temperature-main">{valor_max}</div>'
+                f'<div class="temperature-sub">{periodo_label}</div></div>',
+                unsafe_allow_html=True
             )
 
-    st.markdown('<div class="section-gap"></div>', unsafe_allow_html=True)
-    chart_col, info_col = st.columns([1.8, 1], gap="medium")
-    with chart_col:
-        with st.container(border=True):
-            render_panel_title("📈", f"{variable_label(variable)}", f"{agg_label} · {len(plot_data):,} pontos exibidos".replace(",", "."))
-            fig = go.Figure()
-            fig.add_trace(go.Scatter(
-                x=plot_data[x], y=plot_data[y], mode="lines",
-                name=variable_label(variable),
-                line=dict(color=COLORS["blue"], width=2, shape="linear"),
-                fill="tozeroy" if resolution != "Dados de 15 min" else None,
-                fillcolor="rgba(18,168,255,.12)",
-                connectgaps=False,
-                hovertemplate="%{x}<br>Valor: %{y:.3f}<extra></extra>",
-            ))
-            fig.update_layout(title=dict(text="Evolução da variável", x=.02, font=dict(size=15, color="#f1f6ff")))
-            fig.update_yaxes(title=variable_label(variable))
-            dark_figure(fig, height=420, show_legend=False)
-            st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": True, "responsive": True})
-    with info_col:
-        with st.container(border=True):
-            render_panel_title("🧾", "Informações da análise")
-            st.markdown(
-            f"""
-            <div class="env-row"><div class="env-icon">📍</div><div><div class="env-label">Variável</div><div class="env-value" style="font-size:.9rem">{html.escape(variable_label(variable))}</div></div></div>
-            <div class="env-row"><div class="env-icon">✅</div><div><div class="env-label">Leituras válidas</div><div class="env-value">{valid_count:,}</div></div></div>
-            <div class="env-row"><div class="env-icon">⚠️</div><div><div class="env-label">Valores ausentes no período</div><div class="env-value">{missing_count:,}</div></div></div>
-            <div class="env-row"><div class="env-icon">📐</div><div><div class="env-label">Resolução escolhida</div><div class="env-value" style="font-size:.9rem">{html.escape(resolution)}</div></div></div>
-            """.replace(",", "."),
-            unsafe_allow_html=True,
-        )
-            if is_temperature:
-                st.markdown(
-                    '<div class="small-note">A planilha apresenta algumas leituras de temperatura acima de 80 °C. Elas podem ser mantidas como valores brutos ou ocultadas nesta análise.</div>',
-                    unsafe_allow_html=True,
-                )
-            if variable == "Piranometro (G)" and data[variable].abs().max() == 0:
-                st.warning("Esta coluna está zerada em todos os registros válidos do arquivo fornecido.")
-            if is_temperature and not show_raw_extremes:
-                st.markdown(f'<div class="small-note">Leituras removidas do gráfico pelo filtro: {removed_count}.</div>', unsafe_allow_html=True)
-
-    with st.expander("Visualizar tabela de dados da variável"):
-        table = data[["Data e Hora", variable]].copy()
-        table["Data e Hora"] = table["Data e Hora"].dt.strftime("%d/%m/%Y %H:%M")
-        st.dataframe(table, use_container_width=True, height=340, hide_index=True)
-        st.download_button(
-            "⬇️ Baixar dados desta análise (CSV)",
-            data=table.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig"),
-            file_name="analise_variavel.csv",
-            mime="text/csv",
-        )
-
-
-def comparison_page(df_all: pd.DataFrame, numeric_columns: list[str]) -> None:
-    st.markdown(
-        '<div class="page-heading"><h2>⚖️ Comparações</h2><p>Compare dois dias, meses ou anos e veja como uma variável se comportou em cada período.</p></div>',
-        unsafe_allow_html=True,
-    )
-    compare_kind = st.radio("Comparar", ["Dias", "Meses", "Anos"], horizontal=True)
-
-    if compare_kind == "Dias":
-        period_values = sorted(df_all["Data"].dropna().dt.strftime("%Y-%m-%d").unique().tolist())
-        format_period = date_label
-    elif compare_kind == "Meses":
-        period_values = sorted(df_all["AnoMes"].dropna().unique().tolist())
-        format_period = lambda x: month_label(x, True)
-    else:
-        period_values = sorted(df_all["Ano"].dropna().astype(int).unique().tolist())
-        period_values = [str(x) for x in period_values]
-        format_period = lambda x: x
-
-    if len(period_values) < 2:
-        st.info("A base precisa conter pelo menos dois períodos para realizar uma comparação.")
-        return
-
-    defaults = [period_values[-2], period_values[-1]]
-    opts1, opts2 = st.columns(2)
-    with opts1:
-        a = st.selectbox("Período A", period_values, index=period_values.index(defaults[0]), format_func=format_period)
-    with opts2:
-        b = st.selectbox("Período B", period_values, index=period_values.index(defaults[1]), format_func=format_period)
-
-    special_variables = ["Energia estimada (kWh)", "Irradiação estimada (kWh/m²)"]
-    choices = list(dict.fromkeys(special_variables + numeric_columns))
-    var = st.selectbox("Variável", choices, index=0, format_func=variable_label)
-
-    if a == b:
-        st.warning("Escolha dois períodos diferentes para comparar.")
-        return
-
-    def subset_for_period(value: str) -> pd.DataFrame:
-        if compare_kind == "Dias":
-            return df_all[df_all["Data"].dt.strftime("%Y-%m-%d") == value].copy()
-        if compare_kind == "Meses":
-            return df_all[df_all["AnoMes"] == value].copy()
-        return df_all[df_all["Ano"].astype(str) == value].copy()
-
-    data_a, data_b = subset_for_period(a), subset_for_period(b)
-    if data_a.empty or data_b.empty:
-        st.warning("Um dos períodos escolhidos não possui registros.")
-        return
-
-    is_energy = var == "Energia estimada (kWh)"
-    is_irradiation = var == "Irradiação estimada (kWh/m²)"
-    is_accumulated = is_energy or is_irradiation
-
-    def aggregate_for_comparison(period_data: pd.DataFrame, label: str) -> pd.DataFrame:
-        if compare_kind == "Dias":
-            x_values = period_data["Data e Hora"].dt.strftime("%H:%M")
-            temp = pd.DataFrame({"x": x_values, "y": period_data[var]})
-            if is_accumulated:
-                result = temp.groupby("x", as_index=False)["y"].sum(min_count=1)
-            else:
-                result = temp.groupby("x", as_index=False)["y"].mean()
-            result["x"] = pd.to_datetime(result["x"], format="%H:%M", errors="coerce")
-            result = result.sort_values("x")
-            result["x"] = result["x"].dt.strftime("%H:%M")
-            return result
-        if compare_kind == "Meses":
-            if is_accumulated:
-                result = period_data.groupby("Dia", as_index=False)[var].sum(min_count=1)
-            else:
-                result = period_data.groupby("Dia", as_index=False)[var].mean()
-            result = result.rename(columns={"Dia": "x", var: "y"})
-            return result.sort_values("x")
-        # Comparação por ano: total ou média de cada mês do ano.
-        if is_accumulated:
-            result = period_data.groupby("MesNum", as_index=False)[var].sum(min_count=1)
-        else:
-            result = period_data.groupby("MesNum", as_index=False)[var].mean()
-        result = result.rename(columns={"MesNum": "x", var: "y"})
-        result["x"] = result["x"].map(lambda m: MONTHS_SHORT[int(m)])
-        return result
-
-    series_a = aggregate_for_comparison(data_a, str(a))
-    series_b = aggregate_for_comparison(data_b, str(b))
-
-    label_a = format_period(a)
-    label_b = format_period(b)
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(
-        x=series_a["x"], y=series_a["y"], mode="lines+markers", name=label_a,
-        line=dict(color=COLORS["blue"], width=3), marker=dict(size=6),
-        hovertemplate="%{x}<br>%{y:.3f}<extra></extra>",
-    ))
-    fig.add_trace(go.Scatter(
-        x=series_b["x"], y=series_b["y"], mode="lines+markers", name=label_b,
-        line=dict(color=COLORS["orange"], width=3), marker=dict(size=6),
-        hovertemplate="%{x}<br>%{y:.3f}<extra></extra>",
-    ))
-    unit = "kWh" if is_energy else ("kWh/m²" if is_irradiation else "")
-    aggregation_label = "Total" if is_accumulated else "Média"
-    fig.update_layout(
-        title=dict(text=f"{variable_label(var)} · {aggregation_label.lower()} por intervalo", x=.02, font=dict(size=15, color="#f1f6ff")),
-        xaxis_title={"Dias": "Horário", "Meses": "Dia do mês", "Anos": "Mês"}[compare_kind],
-        yaxis_title=f"{aggregation_label} {unit}".strip(),
-    )
-    dark_figure(fig, height=445, show_legend=True)
-    with st.container(border=True):
-        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": True, "responsive": True})
-
-    def one_summary(data: pd.DataFrame) -> float:
-        series = data[var].dropna()
-        if series.empty:
-            return np.nan
-        return float(series.sum() if is_accumulated else series.mean())
-
-    val_a, val_b = one_summary(data_a), one_summary(data_b)
-    k1, k2, k3 = st.columns(3)
-    with k1:
-        render_metric_card("🔵", label_a, fmt_num(val_a, 2, f" {unit}"), aggregation_label + " no período", COLORS["blue"])
-    with k2:
-        render_metric_card("🟠", label_b, fmt_num(val_b, 2, f" {unit}"), aggregation_label + " no período", COLORS["orange"])
-    with k3:
-        if pd.notna(val_a) and val_a != 0 and pd.notna(val_b):
-            variation = (val_b / val_a - 1) * 100
-            value_text = fmt_num(variation, 1, "%")
-        else:
-            value_text = "—"
-        render_metric_card("↕️", "Variação de B em relação a A", value_text, "Cálculo baseado no total ou média do período", COLORS["green"])
-
-
-def about_page(df: pd.DataFrame, raw_columns: list[str]) -> None:
-    st.markdown(
-        '<div class="page-heading"><h2>ℹ️ Sobre o dashboard</h2><p>Origem dos dados, critérios de cálculo e observações sobre a qualidade das medições.</p></div>',
-        unsafe_allow_html=True,
-    )
-    start = df["Data e Hora"].min()
-    end = df["Data e Hora"].max()
-    date_days = df["Data"].nunique()
-    expected = date_days * EXPECTED_SAMPLES_PER_DAY
-    duplicates = int(df["Data e Hora"].duplicated().sum())
-    g_missing = int(df["G"].isna().sum()) if "G" in df.columns else 0
-    piranometer_nonzero = int((df["Piranometro (G)"].fillna(0) != 0).sum()) if "Piranometro (G)" in df.columns else 0
-
-    with st.container(border=True):
-        st.markdown("### 📁 Dados carregados")
-        info_cols = st.columns(4)
-        infos = [
-            ("Registros", f"{len(df):,}".replace(",", ".")),
-            ("Dias", str(date_days)),
-            ("Variáveis da planilha", str(len(raw_columns))),
-            ("Amostras esperadas", f"{expected:,}".replace(",", ".")),
-        ]
-        for col, (label, value) in zip(info_cols, infos):
-            with col:
-                st.markdown(f'<div class="metric-card" style="min-height:85px"><div class="metric-label">{label}</div><div class="metric-value">{value}</div></div>', unsafe_allow_html=True)
         st.markdown(
-            f"**Intervalo dos dados:** {start.strftime('%d/%m/%Y %H:%M')} até {end.strftime('%d/%m/%Y %H:%M')}  \n"
-            f"**Registros com horário duplicado:** {duplicates}  \n"
-            f"**Valores ausentes em G:** {g_missing} ({fmt_num(g_missing / max(len(df), 1) * 100, 1, '%')})  \n"
-            f"**Leituras não nulas em Piranometro (G):** {piranometer_nonzero}",
+            f'<div class="thermal-context"><div class="temperature-icon">{icone_ceu}</div>'
+            f'<div class="temperature-sub">Contexto de irradiância</div>'
+            f'<div class="temperature-main">{texto_ceu}</div>'
+            f'<div class="temperature-sub">{texto_irrad}</div></div>',
+            unsafe_allow_html=True
         )
 
-    st.markdown('<div class="section-gap"></div>', unsafe_allow_html=True)
-    left, right = st.columns(2, gap="medium")
-    with left:
-        with st.container(border=True):
-            render_panel_title("🧮", "Como os indicadores são calculados")
-            st.markdown(
-            r"""
-            **Energia estimada**  
-            A potência do módulo é integrada em cada intervalo de 15 minutos:
 
-            \(E = P \times 0,25 / 1000\)
+def main():
+    # --- BARRA LATERAL ---
+    st.sidebar.header("☀️ Central Solar")
+    st.sidebar.caption(f"Aplicação: Streamlit {st.__version__}")
+    tema_visual = st.sidebar.selectbox(
+        "Aparência da interface",
+        ["Escuro suave", "Claro suave"],
+        index=0,
+        key="tema_dashboard",
+        help="Escolha uma paleta equilibrada. O tema altera também o fundo dos gráficos."
+    )
+    aplicar_estilo_interface(tema_visual)
 
-            **Irradiação estimada**  
-            A coluna `G` é integrada no mesmo intervalo, considerando W/m²:
-
-            \(H = G \times 0,25 / 1000\)
-
-            **Comparação de geração**  
-            Para um dia selecionado, a referência é a mediana da energia diária dos dias do mesmo mês. Sem um dia selecionado, compara-se a média diária do período com a mediana diária do próprio período.
-            """
-            )
-    with right:
-        with st.container(border=True):
-            render_panel_title("⚠️", "Cuidados com a interpretação")
-            st.markdown(
-            """
-            - O arquivo contém medições históricas; os valores não representam dados em tempo real.
-            - A energia é uma estimativa baseada na potência medida e em intervalos de 15 minutos.
-            - Lacunas de medição não são preenchidas automaticamente. A energia calculada pode ficar subestimada em períodos incompletos.
-            - A coluna `Piranometro (G)` está zerada na base fornecida e não é utilizada nos indicadores.
-            - A coluna `G` é utilizada como irradiância. Essa interpretação deve ser confirmada com a identificação/calibração do sensor original.
-            - Leituras de temperatura fora de -10 a 85 °C são excluídas apenas dos cartões ambientais e dos indicadores de cobertura; a página Análises permite inspecionar os valores brutos.
-            - Não são calculados fator de potência, disponibilidade elétrica ou eficiência de conversão, pois a planilha não fornece todos os dados necessários para isso.
-            """
-            )
-
-    with st.expander("Ver colunas disponíveis no arquivo"):
-        st.write(raw_columns)
-        st.dataframe(df[raw_columns].head(100), use_container_width=True, hide_index=True)
-
-
-# -----------------------------------------------------------------------------
-# APLICAÇÃO PRINCIPAL
-# -----------------------------------------------------------------------------
-
-def main() -> None:
-    # Cabeçalho e navegação lateral.
-    st.sidebar.markdown(
+    st.markdown(
         """
-        <div class="brand-block">
-          <div class="brand-icon">☀️🔋</div>
-          <div class="brand-title">Usina<br>Fotovoltaica</div>
-          <div class="brand-sub">Dashboard de Geração</div>
+        <div class="fv-hero">
+            <div class="fv-hero-orb"></div>
+            <div class="fv-hero-kicker">☀ MONITORAMENTO • ENERGIA FOTOVOLTAICA</div>
+            <h1>Painel de Análise da Planta Fotovoltaica</h1>
+            <p>Acompanhe geração, condições ambientais e desempenho da planta com análises históricas e comparativas.</p>
         </div>
         """,
-        unsafe_allow_html=True,
+        unsafe_allow_html=True
     )
 
-    page = st.sidebar.radio(
-        "Navegação",
-        ["Visão Geral", "Análises", "Comparações", "Sobre"],
-        label_visibility="collapsed",
-    )
+    st.sidebar.divider()
+    st.sidebar.header("📁 Importação de Dados")
+    uploaded_file = st.sidebar.file_uploader("Carregue sua planilha (.csv, .xls, .xlsx)", type=['csv', 'xlsx', 'xls'])
 
-    st.sidebar.markdown("---")
-    st.sidebar.markdown("### 🔎 Filtros")
-    uploaded = st.sidebar.file_uploader(
-        "Carregar outra planilha CSV",
-        type=["csv"],
-        help="Por padrão, o dashboard procura o CSV original na mesma pasta deste arquivo.",
-    )
+    if uploaded_file is not None:
+        with st.spinner("Carregando dados..."):
+            df, col_data = load_and_clean_data(uploaded_file.getvalue(), uploaded_file.name)
+            
+        if df is not None:
+            cols_reservadas = [col_data, 'Ano_Num', 'Mes_Num', 'Dia_Data', 'Hora_Tempo', 'Dia_Do_Mes', 
+                               'Nome_Mes_Formatado', 'Semestre_Num', 'Semestre_Nome', 'Ano_Mes_Sort', 'Ano_Mes_Texto']
+            var_cols = [c for c in df.columns if c not in cols_reservadas]
 
-    if uploaded is not None:
-        file_bytes = uploaded.getvalue()
-        data_source_name = uploaded.name
-    else:
-        default_path = Path(__file__).resolve().with_name(DATA_FILE)
-        if not default_path.exists():
-            st.title("Dashboard da Usina Fotovoltaica")
-            st.error(
-                f"Não encontrei o arquivo `{DATA_FILE}` na pasta do dashboard. "
-                "Carregue a planilha CSV pelo campo no menu lateral."
+            st.sidebar.divider()
+            st.sidebar.header("⚙️ Configurações Visuais")
+            variavel_y = st.sidebar.selectbox("Variável Principal (Eixo Y):", var_cols)
+            modo_exibicao = st.sidebar.radio("Layout dos Gráficos:", ["📊 Modo Grid (3 Simultâneos)", "🔍 Modo Foco (Ampliado)"])
+            tipo_grafico = st.sidebar.selectbox("Estilo do Gráfico:", ["Pontos e Linhas", "Linhas", "Colunas", "Pontos"])
+
+            # --- SAÚDE DOS DADOS ---
+            total_celulas = df[var_cols].size
+            celulas_vazias = df[var_cols].isnull().sum().sum()
+            pct_saude = ((total_celulas - celulas_vazias) / total_celulas) * 100 if total_celulas > 0 else 100
+
+            if celulas_vazias > 0:
+                st.warning(f"⚠️ **Aviso de Integridade:** Foram identificadas **{celulas_vazias} células em branco/nulas** na planilha ({pct_saude:.1f}% de preenchimento). Os cálculos e gráficos tratam automaticamente essas lacunas sem travar o painel.")
+            else:
+                st.success("✅ **Qualidade dos Dados:** Planilha 100% preenchida (sem células em branco).")
+
+            # --- INDICADORES GERAIS + PAINEL TÉRMICO LATERAL ---
+            potencia_col = next((c for c in var_cols if 'power' in c.lower() or 'potência' in c.lower() or 'potencia' in c.lower()), None)
+            temp_mod_col = next((c for c in var_cols if 'temp' in c.lower() and ('mod' in c.lower() or 'fv' in c.lower())), None)
+            irrad_col = next((c for c in var_cols if 'piranometro' in c.lower() or 'irradiância' in c.lower() or 'g' == c.lower() or 'irrad' in c.lower()), None)
+            variavel_temperatura = ('temp' in str(variavel_y).lower() or 'temperatura' in str(variavel_y).lower())
+
+            # Busca a data exata em que ocorreu o valor máximo.
+            def obter_data_maxima(col_nome):
+                if col_nome and not df[col_nome].dropna().empty:
+                    idx_max = df[col_nome].idxmax()
+                    return df.loc[idx_max, col_data].strftime('%d/%m/%Y')
+                return "N/A"
+
+            data_pot_max = obter_data_maxima(potencia_col)
+            data_temp_max = obter_data_maxima(temp_mod_col)
+            data_irrad_max = obter_data_maxima(irrad_col)
+
+            if variavel_temperatura:
+                indicadores_col, termico_col = st.columns([1.05, 0.95], gap="large")
+                with indicadores_col:
+                    st.markdown("### 📊 Indicadores gerais da planta")
+                    k1, k2 = st.columns(2)
+                    with k1:
+                        val_p = f"{df[potencia_col].max():.2f} W" if potencia_col else "N/A"
+                        exibir_indicador_animado("Potência Máxima", val_p, "◎", "fv-icon-power", f"📅 {data_pot_max}")
+                    with k2:
+                        val_e = f"{(df[potencia_col].sum() * 0.25) / 1000:.2f} kWh" if potencia_col else "N/A"
+                        exibir_indicador_animado("Energia Estimada Total", val_e, "⚡", "fv-icon-energy", "Soma estimada de todos os registros")
+                    k3, k4 = st.columns(2)
+                    with k3:
+                        val_t = f"{df[temp_mod_col].max():.1f} °C" if temp_mod_col else "N/A"
+                        exibir_indicador_animado("Temp. Máxima Módulo", val_t, "🌡️", "fv-icon-temperature", f"📅 {data_temp_max}")
+                    with k4:
+                        val_i = f"{df[irrad_col].max():.1f} W/m²" if irrad_col else "N/A"
+                        exibir_indicador_animado("Irradiância Máxima", val_i, "☀️", "fv-icon-sun", f"📅 {data_irrad_max}")
+                with termico_col:
+                    exibir_condicoes_termicas(df, variavel_y, irrad_col)
+            else:
+                st.markdown("### 📊 Indicadores gerais do período")
+                c1, c2, c3, c4 = st.columns(4)
+                with c1:
+                    val_p = f"{df[potencia_col].max():.2f} W" if potencia_col else "N/A"
+                    exibir_indicador_animado("Potência Máxima", val_p, "◎", "fv-icon-power", f"📅 {data_pot_max}")
+                with c2:
+                    val_e = f"{(df[potencia_col].sum() * 0.25) / 1000:.2f} kWh" if potencia_col else "N/A"
+                    exibir_indicador_animado("Energia Estimada Total", val_e, "⚡", "fv-icon-energy", "Soma estimada de todos os registros")
+                with c3:
+                    val_t = f"{df[temp_mod_col].max():.1f} °C" if temp_mod_col else "N/A"
+                    exibir_indicador_animado("Temp. Máxima Módulo", val_t, "🌡️", "fv-icon-temperature", f"📅 {data_temp_max}")
+                with c4:
+                    val_i = f"{df[irrad_col].max():.1f} W/m²" if irrad_col else "N/A"
+                    exibir_indicador_animado("Irradiância Máxima", val_i, "☀️", "fv-icon-sun", f"📅 {data_irrad_max}")
+
+            # --- DESTAQUES DE PERFORMANCE ---
+            st.markdown(f"### 🏆 Destaques de Maior Valor para: `{variavel_y}`")
+            
+            df_dia_grp = df.groupby('Dia_Data')[variavel_y].mean().reset_index()
+            top_dia_row = (df_dia_grp.loc[df_dia_grp[variavel_y].idxmax()]
+                           if not df_dia_grp.empty and df_dia_grp[variavel_y].notna().any()
+                           else None)
+
+            df_mes_grp_total = df.groupby(['Ano_Num', 'Mes_Num', 'Nome_Mes_Formatado'])[variavel_y].mean().reset_index()
+            top_mes_row = (df_mes_grp_total.loc[df_mes_grp_total[variavel_y].idxmax()]
+                           if not df_mes_grp_total.empty and df_mes_grp_total[variavel_y].notna().any()
+                           else None)
+
+            ct1, ct2 = st.columns(2)
+            with ct1:
+                with st.container(border=True):
+                    if top_dia_row is not None:
+                        st.metric("🥇 Dia de Maior Média", f"{top_dia_row['Dia_Data'].strftime('%d/%m/%Y')}", f"Média: {top_dia_row[variavel_y]:.2f}")
+                    else:
+                        st.metric("🥇 Dia de Maior Média", "N/A")
+            with ct2:
+                with st.container(border=True):
+                    if top_mes_row is not None:
+                        label_mes = f"{top_mes_row['Nome_Mes_Formatado']}/{int(top_mes_row['Ano_Num'])}"
+                        st.metric("🏆 Mês de Maior Média", label_mes, f"Média: {top_mes_row[variavel_y]:.2f}")
+                    else:
+                        st.metric("🏆 Mês de Maior Média", "N/A")
+
+            st.divider()
+
+            # --- GRÁFICO HISTÓRICO COMPLETO (TODOS OS MESES DO ARQUIVO) ---
+            st.markdown(f"### 🌐 Visão Histórica Completa do Arquivo (`{variavel_y}`)")
+            st.caption("Visão contínua de todos os meses contidos na planilha importada, organizados cronologicamente.")
+
+            df_hist_grp = df.groupby(['Ano_Mes_Sort', 'Ano_Mes_Texto'])[variavel_y].mean().reset_index().sort_values('Ano_Mes_Sort')
+            
+            fig_hist = criar_grafico_base(
+                df_hist_grp, 
+                x_col='Ano_Mes_Texto', 
+                y_col=variavel_y, 
+                titulo=f"Evolução Média Mensal de {variavel_y} (Todos os Meses do Arquivo)", 
+                tipo_grafico=tipo_grafico, 
+                cor='#8E44AD'
             )
-            st.stop()
-        file_bytes = default_path.read_bytes()
-        data_source_name = default_path.name
+            fig_hist.update_layout(xaxis=dict(title="Mês/Ano"), yaxis=dict(title=variavel_y))
+            exibir_grafico(fig_hist)
 
-    try:
-        df = parse_csv_bytes(file_bytes)
-    except Exception as exc:
-        st.error(f"Não foi possível ler a planilha: {exc}")
-        st.stop()
+            st.divider()
 
-    if df.empty:
-        st.error("A planilha não possui registros com data e hora válidas.")
-        st.stop()
+            # --- GRÁFICOS INTEGRADOS (SEMESTRAL, MENSAL, DIÁRIO) ---
+            st.markdown("## 📈 Painel Integrado de Gráficos")
+            anos_disponiveis = sorted(df['Ano_Num'].dropna().unique())
 
-    # Filtros encadeados: ano -> mês -> dia.
-    available_years = sorted(df["Ano"].dropna().astype(int).unique().tolist())
-    year_options = ["Todos"] + [str(y) for y in reversed(available_years)]
-    default_year = str(available_years[-1]) if available_years else "Todos"
-    selected_year = st.sidebar.selectbox("Ano", year_options, index=year_options.index(default_year))
+            if modo_exibicao == "📊 Modo Grid (3 Simultâneos)":
+                g1, g2, g3 = st.columns(3)
+                
+                # CARD 1: SEMESTRAL
+                with g1:
+                    with st.container(border=True):
+                        st.markdown("#### 🗓️ Visão Semestral")
+                        cs1, cs2 = st.columns(2)
+                        with cs1:
+                            ano_semestral = st.selectbox("Ano:", anos_disponiveis, key='k_ano_semestral')
+                        semestres_disp = sorted(df[df['Ano_Num'] == ano_semestral]['Semestre_Nome'].dropna().unique())
+                        with cs2:
+                            semestre_sel = st.selectbox("Semestre:", semestres_disp, key='k_semestre_semestral')
+                        
+                        df_sem = df[(df['Ano_Num'] == ano_semestral) & (df['Semestre_Nome'] == semestre_sel)]
+                        df_sem_grp = df_sem.groupby(['Mes_Num', 'Nome_Mes_Formatado'])[variavel_y].mean().reset_index().sort_values('Mes_Num')
+                        fig_sem = criar_grafico_base(df_sem_grp, 'Nome_Mes_Formatado', variavel_y, f"Média Mensal ({semestre_sel}/{ano_semestral})", tipo_grafico, '#E67E22')
+                        exibir_grafico(fig_sem)
 
-    year_scope = df if selected_year == "Todos" else df[df["Ano"] == int(selected_year)]
-    months_available = sorted(year_scope["AnoMes"].dropna().unique().tolist(), reverse=True)
-    month_options = ["Todos"] + months_available
-    default_month = months_available[0] if months_available else "Todos"
-    selected_month = st.sidebar.selectbox(
-        "Mês",
-        month_options,
-        index=month_options.index(default_month),
-        format_func=lambda x: "Todos" if x == "Todos" else (month_label(x, include_year=(selected_year == "Todos"))),
-    )
+                # CARD 2: MENSAL
+                with g2:
+                    with st.container(border=True):
+                        st.markdown("#### 📆 Visão Mensal")
+                        cm1, cm2 = st.columns(2)
+                        with cm1:
+                            ano_mensal = st.selectbox("Ano:", anos_disponiveis, key='k_ano_mensal')
+                        meses_disp = sorted(df[df['Ano_Num'] == ano_mensal]['Mes_Num'].dropna().unique())
+                        with cm2:
+                            mes_mensal = st.selectbox("Mês:", meses_disp, key='k_mes_mensal')
+                        
+                        df_mes = df[(df['Ano_Num'] == ano_mensal) & (df['Mes_Num'] == mes_mensal)]
+                        df_mes_grp = df_mes.groupby('Dia_Do_Mes')[variavel_y].mean().reset_index()
+                        fig_mes = criar_grafico_base(df_mes_grp, 'Dia_Do_Mes', variavel_y, f"Média Diária ({mes_mensal}/{ano_mensal})", tipo_grafico, '#2980B9')
+                        fig_mes.update_layout(xaxis=dict(tickmode='linear', dtick=1))
+                        exibir_grafico(fig_mes)
 
-    month_scope = year_scope if selected_month == "Todos" else year_scope[year_scope["AnoMes"] == selected_month]
-    dates_available = sorted(month_scope["Data"].dropna().dt.strftime("%Y-%m-%d").unique().tolist(), reverse=True)
-    day_options = ["Todos"] + dates_available
-    selected_day = st.sidebar.selectbox(
-        "Dia",
-        day_options,
-        index=0,
-        format_func=lambda x: "Todos" if x == "Todos" else date_label(x),
-    )
+                # CARD 3: DIÁRIO
+                with g3:
+                    with st.container(border=True):
+                        st.markdown("#### 🕐 Visão Diária")
+                        dias_disp = sorted(df['Dia_Data'].dropna().unique())
+                        dia_diario = st.selectbox("Data:", dias_disp, key='k_dia_diario')
+                        
+                        df_dia = df[df['Dia_Data'] == dia_diario].sort_values(by=col_data)
+                        fig_dia = criar_grafico_base(df_dia, col_data, variavel_y, f"Intradiário ({dia_diario.strftime('%d/%m/%Y')})", tipo_grafico, '#27AE60')
+                        exibir_grafico(fig_dia)
 
-    scope = apply_period_filters(df, selected_year, selected_month, selected_day)
+            else:
+                # MODO FOCO (AMPLIADO)
+                with st.container(border=True):
+                    st.markdown("#### 🔍 Selecione o Gráfico para Ampliar")
+                    opcao_foco = st.radio("Gráfico em Destaque:", ["🗓️ Semestral", "📆 Mensal", "🕐 Diário"], horizontal=True)
+                    
+                    if "Semestral" in opcao_foco:
+                        cf1, cf2 = st.columns(2)
+                        with cf1:
+                            ano_semestral = st.selectbox("Ano:", anos_disponiveis, key='foco_ano_s')
+                        semestres_disp = sorted(df[df['Ano_Num'] == ano_semestral]['Semestre_Nome'].dropna().unique())
+                        with cf2:
+                            semestre_sel = st.selectbox("Semestre:", semestres_disp, key='foco_semestre')
+                        df_sem = df[(df['Ano_Num'] == ano_semestral) & (df['Semestre_Nome'] == semestre_sel)]
+                        df_sem_grp = df_sem.groupby(['Mes_Num', 'Nome_Mes_Formatado'])[variavel_y].mean().reset_index().sort_values('Mes_Num')
+                        fig_sem = criar_grafico_base(df_sem_grp, 'Nome_Mes_Formatado', variavel_y, f"Evolução Semestral ({semestre_sel}/{ano_semestral})", tipo_grafico, '#E67E22')
+                        exibir_grafico(fig_sem)
+                    elif "Mensal" in opcao_foco:
+                        cf1, cf2 = st.columns(2)
+                        with cf1:
+                            ano_mensal = st.selectbox("Ano:", anos_disponiveis, key='foco_ano_m')
+                        meses_disp = sorted(df[df['Ano_Num'] == ano_mensal]['Mes_Num'].dropna().unique())
+                        with cf2:
+                            mes_mensal = st.selectbox("Mês:", meses_disp, key='foco_mes')
+                        df_mes = df[(df['Ano_Num'] == ano_mensal) & (df['Mes_Num'] == mes_mensal)]
+                        df_mes_grp = df_mes.groupby('Dia_Do_Mes')[variavel_y].mean().reset_index()
+                        fig_mes = criar_grafico_base(df_mes_grp, 'Dia_Do_Mes', variavel_y, f"Evolução Mensal ({mes_mensal}/{ano_mensal})", tipo_grafico, '#2980B9')
+                        exibir_grafico(fig_mes)
+                    else:
+                        dias_disp = sorted(df['Dia_Data'].dropna().unique())
+                        dia_diario = st.selectbox("Data:", dias_disp, key='foco_dia')
+                        df_dia = df[df['Dia_Data'] == dia_diario].sort_values(by=col_data)
+                        fig_dia = criar_grafico_base(df_dia, col_data, variavel_y, f"Evolução Diária ({dia_diario.strftime('%d/%m/%Y')})", tipo_grafico, '#27AE60')
+                        exibir_grafico(fig_dia)
 
-    st.sidebar.markdown("---")
-    st.sidebar.markdown(
-        f"<div class='small-note'>Arquivo: {html.escape(data_source_name)}<br>"
-        f"{len(df):,} registros · {df['Data'].nunique()} dias<br>"
-        f"{df['Data e Hora'].min():%d/%m/%Y} a {df['Data e Hora'].max():%d/%m/%Y}</div>".replace(",", "."),
-        unsafe_allow_html=True,
-    )
-    st.sidebar.markdown(
-        '<div class="side-foot"><strong>⚡ UFC · Energia Sustentável</strong><br><span style="color:#a9bfdf;font-size:.78rem">Análise de dados da usina fotovoltaica</span></div>',
-        unsafe_allow_html=True,
-    )
+            st.divider()
 
-    numeric_columns = get_numeric_columns(df)
-    raw_columns = [c for c in df.columns if c not in {"Data", "Hora", "Ano", "MesNum", "AnoMes", "Dia", "Energia estimada (kWh)", "Irradiação estimada (kWh/m²)"}]
+            # --- SEÇÃO DO GRÁFICO DE PIZZA / ROSCA E EXPLICAÇÃO ---
+            st.markdown(f"### 🍕 Distribuição Média Mensal de `{variavel_y}`")
+            
+            exp_col, pie_col = st.columns([1, 1.2])
+            
+            with exp_col:
+                st.markdown("""
+                <div class="explanation-box">
+                    <h4>💡 Como interpretar este gráfico?</h4>
+                    <p>Este gráfico de rosca representa a <b>proporção percentual</b> que cada mês representa no valor médio acumulado da variável selecionada.</p>
+                    <ul>
+                        <li><b>Fatias Maiores:</b> Indicam os meses em que a variável analisada (ex: geração, irradiância ou tensão) operou com médias mais elevadas.</li>
+                        <li><b>Fatias Menores:</b> Apontam meses de baixa produção ou períodos com maior incidência de nebulosidade e manutenções.</li>
+                        <li><b>Interatividade:</b> Passe o ponteiro do mouse sobre qualquer fatia para consultar o nome do mês e o valor médio exato.</li>
+                    </ul>
+                </div>
+                """, unsafe_allow_html=True)
+            
+            with pie_col:
+                with st.container(border=True):
+                    df_pie_grp = df.groupby('Nome_Mes_Formatado')[variavel_y].mean().reset_index()
+                    df_pie_grp = df_pie_grp.dropna(subset=[variavel_y])
+                    fig_pie = px.pie(
+                        df_pie_grp, 
+                        values=variavel_y, 
+                        names='Nome_Mes_Formatado', 
+                        hole=0.4,
+                        title=f"Participação Percentual por Mês (`{variavel_y}`)",
+                        color_discrete_sequence=px.colors.qualitative.Set3
+                    )
+                    fig_pie.update_traces(textinfo='percent+label')
+                    fig_pie.update_layout(margin=dict(l=10, r=10, t=35, b=10))
+                    exibir_grafico(fig_pie)
 
-    if scope.empty:
-        st.warning("Nenhum registro encontrado para os filtros selecionados.")
-        st.stop()
+            st.divider()
 
-    if page == "Visão Geral":
-        overview_page(df, scope, selected_year, selected_month, selected_day)
-    elif page == "Análises":
-        analysis_page(scope, numeric_columns)
-    elif page == "Comparações":
-        comparison_page(df, numeric_columns)
+            # --- COMPARAÇÃO MULTI-MESES NO MESMO GRÁFICO ---
+            st.markdown("### ⚔️ Comparação entre Diferentes Meses")
+            st.caption("Selecione dois ou mais meses para sobrepor as curvas de média diária no mesmo gráfico.")
+            
+            df['Ano_Mes_Label'] = df['Nome_Mes_Formatado'] + '/' + df['Ano_Num'].astype(str)
+            meses_opcoes = sorted(df['Ano_Mes_Label'].unique())
+            
+            default_meses = meses_opcoes[:2] if len(meses_opcoes) >= 2 else meses_opcoes
+            meses_selecionados = st.multiselect(
+                "Escolha os meses para comparar:", 
+                options=meses_opcoes, 
+                default=default_meses
+            )
+            
+            if meses_selecionados:
+                df_comp_meses = df[df['Ano_Mes_Label'].isin(meses_selecionados)]
+                df_comp_grp = df_comp_meses.groupby(['Ano_Mes_Label', 'Dia_Do_Mes'])[variavel_y].mean().reset_index()
+                
+                fig_multi_mes = px.line(
+                    df_comp_grp, x='Dia_Do_Mes', y=variavel_y, color='Ano_Mes_Label',
+                    title=f"Curvas Comparativas de `{variavel_y}` entre Meses (Dia 1 ao 31)",
+                    markers=True
+                )
+                fig_multi_mes.update_layout(xaxis=dict(title="Dia do Mês", tickmode='linear', dtick=1), hovermode="x unified")
+                exibir_grafico(fig_multi_mes)
+
+            st.divider()
+
+            # --- COMPARAÇÃO MULTI-GRANDEZAS / VARIÁVEIS (ATÉ 3) ---
+            st.markdown("### 🔄 Comparação entre Diferentes Grandezas Físicas")
+            st.caption(
+                "Escolha se deseja analisar as grandezas em um dia específico ou acompanhar "
+                "a relação entre elas durante um mês inteiro."
+            )
+
+            periodo_comp_var = st.radio(
+                "Período da comparação:",
+                options=["Diária", "Mensal"],
+                horizontal=True,
+                key="periodo_comparacao_grandezas"
+            )
+
+            if periodo_comp_var == "Diária":
+                dias_disp = sorted(df['Dia_Data'].dropna().unique())
+                dia_comp_var = st.selectbox(
+                    "Data para análise das grandezas:",
+                    dias_disp,
+                    format_func=lambda d: d.strftime('%d/%m/%Y'),
+                    key='dia_comp_var'
+                )
+                df_comp_var = df[df['Dia_Data'] == dia_comp_var].sort_values(by=col_data)
+                periodo_comp_label = dia_comp_var.strftime('%d/%m/%Y')
+                eixo_x_comp = "Horário"
+            else:
+                meses_comp_var = (
+                    df[['Ano_Mes_Sort', 'Ano_Mes_Texto']]
+                    .dropna()
+                    .drop_duplicates()
+                    .sort_values('Ano_Mes_Sort')
+                )
+                mapa_meses_comp_var = dict(zip(
+                    meses_comp_var['Ano_Mes_Sort'],
+                    meses_comp_var['Ano_Mes_Texto']
+                ))
+                meses_opcoes_comp_var = meses_comp_var['Ano_Mes_Sort'].tolist()
+                mes_comp_var = st.selectbox(
+                    "Mês para análise das grandezas:",
+                    options=meses_opcoes_comp_var,
+                    format_func=lambda mes: mapa_meses_comp_var[mes],
+                    key="mes_comp_var"
+                )
+                df_comp_var = df[df['Ano_Mes_Sort'] == mes_comp_var].sort_values(by=col_data)
+                periodo_comp_label = mapa_meses_comp_var[mes_comp_var]
+                eixo_x_comp = "Data e horário"
+
+            var_opcoes = [c for c in var_cols if c != variavel_y]
+            vars_comparacao = st.multiselect(
+                "Selecione até 3 grandezas secundárias para comparar:",
+                options=var_opcoes,
+                max_selections=3,
+                key="grandezas_secundarias_comparacao"
+            )
+
+            if vars_comparacao:
+                fig_comp = make_subplots(specs=[[{"secondary_y": True}]])
+                fig_comp.add_trace(
+                    go.Scatter(
+                        x=df_comp_var[col_data],
+                        y=df_comp_var[variavel_y],
+                        name=f"Principal: {variavel_y}",
+                        line=dict(color='#27AE60', width=3)
+                    ),
+                    secondary_y=False
+                )
+
+                cores_sec = ['#E74C3C', '#8E44AD', '#F39C12']
+                for idx, v_sec in enumerate(vars_comparacao):
+                    fig_comp.add_trace(
+                        go.Scatter(
+                            x=df_comp_var[col_data],
+                            y=df_comp_var[v_sec],
+                            name=v_sec,
+                            line=dict(
+                                color=cores_sec[idx % len(cores_sec)],
+                                width=2,
+                                dash='dot'
+                            )
+                        ),
+                        secondary_y=True
+                    )
+
+                fig_comp.update_layout(
+                    title=f"Comparação de grandezas — {periodo_comp_label}",
+                    hovermode='x unified',
+                    xaxis_title=eixo_x_comp
+                )
+                fig_comp.update_yaxes(title_text=f"<b>{variavel_y}</b>", secondary_y=False)
+                fig_comp.update_yaxes(title_text="<b>Grandezas secundárias</b>", secondary_y=True)
+                if periodo_comp_var == "Diária":
+                    fig_comp.update_xaxes(tickformat="%H:%M")
+                else:
+                    fig_comp.update_xaxes(tickformat="%d/%m %H:%M")
+                exibir_grafico(fig_comp)
+            else:
+                st.info("Selecione ao menos uma grandeza secundária para gerar a comparação.")
+
+            # --- NOVAS ANÁLISES: COMPARAÇÃO ENTRE DIAS, MESES E ANOS ---
+            # Esta seção é adicional. Os gráficos de sobreposição já existentes
+            # (comparação entre meses e comparação entre grandezas) foram mantidos.
+            st.divider()
+            st.markdown("## 📅 Comparações adicionais de períodos")
+            st.markdown(
+                '<div class="section-intro">Compare dias pela curva intradiária, meses pelo comportamento '
+                'diário dentro de cada mês e anos pela evolução mensal. Estas análises são independentes '
+                'dos gráficos de sobreposição que já existiam no painel.</div>',
+                unsafe_allow_html=True
+            )
+
+            tab_dias, tab_meses, tab_anos = st.tabs([
+                "🗓️ Comparar dias",
+                "📆 Comparar meses",
+                "📊 Comparar anos"
+            ])
+
+            with tab_dias:
+                st.caption(
+                    "Selecione dois ou mais dias para comparar o comportamento intradiário "
+                    "da variável escolhida na barra lateral."
+                )
+                dias_comparacao = sorted(df['Dia_Data'].dropna().unique())
+                padrao_dias = dias_comparacao[-2:] if len(dias_comparacao) >= 2 else dias_comparacao
+                dias_selecionados = st.multiselect(
+                    "Dias para comparar:",
+                    options=dias_comparacao,
+                    default=padrao_dias,
+                    format_func=lambda d: d.strftime('%d/%m/%Y'),
+                    key="novos_dias_comparacao"
+                )
+
+                if len(dias_selecionados) >= 2:
+                    df_dias_novo = df[df['Dia_Data'].isin(dias_selecionados)].copy()
+                    df_dias_novo['Horario_Comparacao'] = df_dias_novo[col_data].dt.strftime('%H:%M')
+                    df_dias_novo['Dia_Comparacao'] = df_dias_novo['Dia_Data'].apply(
+                        lambda d: d.strftime('%d/%m/%Y')
+                    )
+                    df_dias_novo_grp = (
+                        df_dias_novo.groupby(['Dia_Comparacao', 'Horario_Comparacao'], as_index=False)[variavel_y]
+                        .mean()
+                    )
+                    fig_dias_novo = px.line(
+                        df_dias_novo_grp,
+                        x='Horario_Comparacao',
+                        y=variavel_y,
+                        color='Dia_Comparacao',
+                        markers=True,
+                        title=f"Comparação intradiária de {variavel_y}"
+                    )
+                    fig_dias_novo.update_layout(
+                        xaxis_title="Horário",
+                        yaxis_title=variavel_y,
+                        hovermode="x unified",
+                        legend_title="Dia",
+                        margin=dict(l=15, r=15, t=45, b=15)
+                    )
+                    exibir_grafico(fig_dias_novo)
+                elif len(dias_selecionados) == 1:
+                    st.info("Selecione pelo menos dois dias para realizar a comparação.")
+                else:
+                    st.info("Selecione os dias que deseja comparar.")
+
+            with tab_meses:
+                st.caption(
+                    "Selecione dois ou mais meses. Cada curva representa a média diária da variável "
+                    "escolhida, permitindo comparar como ela se comportou do primeiro ao último dia de cada mês."
+                )
+                meses_disponiveis = (
+                    df[['Ano_Mes_Sort', 'Ano_Mes_Texto']]
+                    .dropna()
+                    .drop_duplicates()
+                    .sort_values('Ano_Mes_Sort')
+                )
+                mapa_meses_adicionais = dict(zip(
+                    meses_disponiveis['Ano_Mes_Sort'],
+                    meses_disponiveis['Ano_Mes_Texto']
+                ))
+                opcoes_meses_adicionais = meses_disponiveis['Ano_Mes_Sort'].tolist()
+                padrao_meses_adicionais = (
+                    opcoes_meses_adicionais[-2:]
+                    if len(opcoes_meses_adicionais) >= 2
+                    else opcoes_meses_adicionais
+                )
+                meses_adicionais_selecionados = st.multiselect(
+                    "Meses para comparar:",
+                    options=opcoes_meses_adicionais,
+                    default=padrao_meses_adicionais,
+                    format_func=lambda mes: mapa_meses_adicionais[mes],
+                    key="novos_meses_comparacao"
+                )
+
+                if len(meses_adicionais_selecionados) >= 2:
+                    df_meses_adicionais = df[
+                        df['Ano_Mes_Sort'].isin(meses_adicionais_selecionados)
+                    ].copy()
+                    df_meses_adicionais['Mes_Comparacao'] = df_meses_adicionais['Ano_Mes_Sort'].map(
+                        mapa_meses_adicionais
+                    )
+                    df_meses_adicionais_grp = (
+                        df_meses_adicionais
+                        .groupby(['Mes_Comparacao', 'Dia_Do_Mes'], as_index=False)[variavel_y]
+                        .mean()
+                    )
+                    fig_meses_adicionais = px.line(
+                        df_meses_adicionais_grp,
+                        x='Dia_Do_Mes',
+                        y=variavel_y,
+                        color='Mes_Comparacao',
+                        markers=True,
+                        title=f"Comparação mensal de {variavel_y} — média por dia do mês"
+                    )
+                    fig_meses_adicionais.update_layout(
+                        xaxis=dict(title="Dia do mês", tickmode="linear", dtick=1),
+                        yaxis_title=variavel_y,
+                        hovermode="x unified",
+                        legend_title="Mês",
+                        margin=dict(l=15, r=15, t=45, b=15)
+                    )
+                    exibir_grafico(fig_meses_adicionais)
+                elif len(meses_adicionais_selecionados) == 1:
+                    st.info("Selecione pelo menos dois meses para realizar a comparação.")
+                else:
+                    st.info("Selecione os meses que deseja comparar.")
+
+            with tab_anos:
+                st.caption(
+                    "Compare a evolução dos meses entre anos diferentes. Quando existe uma coluna "
+                    "de potência, o gráfico utiliza energia mensal estimada em kWh, considerando "
+                    "o intervalo de amostragem de 15 minutos já adotado no cálculo original."
+                )
+                anos_para_comparar = sorted(df['Ano_Num'].dropna().unique())
+                padrao_anos = anos_para_comparar[-2:] if len(anos_para_comparar) >= 2 else anos_para_comparar
+                anos_selecionados = st.multiselect(
+                    "Anos para comparar:",
+                    options=anos_para_comparar,
+                    default=padrao_anos,
+                    key="novos_anos_comparacao"
+                )
+
+                if len(anos_selecionados) >= 2:
+                    df_anos_novo = df[df['Ano_Num'].isin(anos_selecionados)].copy()
+                    if potencia_col:
+                        df_anos_novo['_Energia_Intervalo_kWh'] = df_anos_novo[potencia_col] * 0.25 / 1000
+                        df_anos_grp = (
+                            df_anos_novo.groupby(['Ano_Num', 'Mes_Num'], as_index=False)['_Energia_Intervalo_kWh']
+                            .sum(min_count=1)
+                        )
+                        df_anos_grp = df_anos_grp.rename(columns={'_Energia_Intervalo_kWh': 'Energia mensal estimada (kWh)'})
+                        coluna_ano_y = 'Energia mensal estimada (kWh)'
+                        titulo_ano = "Energia mensal estimada por ano"
+                        eixo_y_ano = "Energia (kWh)"
+                    else:
+                        df_anos_grp = (
+                            df_anos_novo.groupby(['Ano_Num', 'Mes_Num'], as_index=False)[variavel_y]
+                            .mean()
+                        )
+                        coluna_ano_y = variavel_y
+                        titulo_ano = f"Média mensal de {variavel_y} por ano"
+                        eixo_y_ano = variavel_y
+
+                    meses_nomes = {
+                        1: 'Jan', 2: 'Fev', 3: 'Mar', 4: 'Abr', 5: 'Mai', 6: 'Jun',
+                        7: 'Jul', 8: 'Ago', 9: 'Set', 10: 'Out', 11: 'Nov', 12: 'Dez'
+                    }
+                    df_anos_grp['Mês'] = df_anos_grp['Mes_Num'].map(meses_nomes)
+                    df_anos_grp['Ano'] = df_anos_grp['Ano_Num'].astype(int).astype(str)
+                    fig_anos_novo = px.line(
+                        df_anos_grp,
+                        x='Mes_Num',
+                        y=coluna_ano_y,
+                        color='Ano',
+                        markers=True,
+                        title=titulo_ano
+                    )
+                    fig_anos_novo.update_layout(
+                        xaxis=dict(
+                            title="Mês",
+                            tickmode="array",
+                            tickvals=list(range(1, 13)),
+                            ticktext=[meses_nomes[m] for m in range(1, 13)]
+                        ),
+                        yaxis_title=eixo_y_ano,
+                        hovermode="x unified",
+                        legend_title="Ano",
+                        margin=dict(l=15, r=15, t=45, b=15)
+                    )
+                    exibir_grafico(fig_anos_novo)
+                elif len(anos_selecionados) == 1:
+                    st.info("Selecione pelo menos dois anos para realizar a comparação.")
+                else:
+                    st.info("Selecione os anos que deseja comparar.")
+
+            # --- DETECÇÃO DE DIAS COM BAIXA GERAÇÃO / POSSÍVEIS ANOMALIAS ---
+            st.divider()
+            st.markdown("## 🚨 Análise de geração e possíveis anomalias")
+            st.caption(
+                "Compara o desempenho diário da planta com uma referência estatística escolhida pelo usuário. "
+                "A referência é calculada a partir dos próprios dados históricos válidos da planilha, quando disponível."
+            )
+
+            with st.expander("ℹ️ O que é a referência e como o dashboard decide sinalizar um dia?", expanded=True):
+                st.markdown(
+                    """
+                    **O que significa referência?** É um valor de desempenho considerado típico para a própria planta. O dashboard calcula primeiro o índice diário:
+
+                    **Índice energia/irradiação = energia diária (kWh) ÷ irradiação diária (kWh/m²).**
+
+                    Depois compara o índice de cada dia com a referência selecionada. Por exemplo, com sensibilidade de **25%**, um dia é sinalizado quando seu índice fica **mais de 25% abaixo da referência** (isto é, abaixo de 75% do valor de referência).
+
+                    Para fazer a comparação, são considerados dias com pelo menos **0,50 kWh/m² de irradiação diária** e quantidade de amostras considerada completa. Dias com menos de 75% da quantidade típica de amostras são marcados como **Dados incompletos** e não entram no cálculo da referência.
+
+                    **Minha recomendação:** começar com a **mediana do mesmo mês do ano**. Ela compara, por exemplo, janeiros com outros janeiros disponíveis na planilha, reduzindo parte do efeito da sazonalidade. A mediana também é menos influenciada por dias extremos do que a média. Se houver menos de 5 dias válidos daquele mês, o dashboard usa automaticamente a mediana do histórico completo e informa isso na tabela.
+
+                    **Importante:** este índice é um indicador estatístico relativo, útil para triagem de dias suspeitos. Ele **não é o Performance Ratio (PR) oficial nem uma medição direta de eficiência**. O PR conforme as métricas usuais de monitoramento fotovoltaico também considera a potência nominal instalada e a irradiação no plano dos módulos. Esses dados e critérios precisam estar definidos para calcular o PR formalmente.
+
+                    Referências técnicas: [Sandia PV Performance Modeling Collaborative](https://pvpmc.sandia.gov/modeling-guide/5-ac-system-output/pv-performance-metrics/performance-ratio/) e [NREL — Performance of Photovoltaic Systems](https://www.nrel.gov/docs/fy20osti/75162.pdf).
+                    """
+                )
+                st.caption(
+                    "Fórmula do alerta: índice diário < referência aplicada × (1 − sensibilidade/100). "
+                    "A classificação é um alerta estatístico, não um diagnóstico automático de defeito."
+                )
+
+            if potencia_col:
+                df_anomalia_base = df.dropna(subset=[potencia_col]).copy()
+                df_anomalia_base['_Energia_Intervalo_kWh'] = df_anomalia_base[potencia_col] * 0.25 / 1000
+                agregacoes_diarias = {
+                    'Energia_kWh': ('_Energia_Intervalo_kWh', lambda s: s.sum(min_count=1)),
+                    'Amostras': (potencia_col, 'count'),
+                    'Potencia_Media': (potencia_col, 'mean'),
+                    'Potencia_Maxima': (potencia_col, 'max')
+                }
+                df_diario_energia = (
+                    df_anomalia_base.groupby('Dia_Data')
+                    .agg(**agregacoes_diarias)
+                    .reset_index()
+                )
+                df_diario_energia['Mes_Num'] = pd.to_datetime(df_diario_energia['Dia_Data']).dt.month
+
+                if irrad_col:
+                    df_irrad_diaria = df.dropna(subset=[irrad_col]).copy()
+                    # Irradiância (W/m²) integrada em intervalos de 15 min -> kWh/m².
+                    df_irrad_diaria['_Irradiacao_Intervalo_kWh_m2'] = df_irrad_diaria[irrad_col] * 0.25 / 1000
+                    df_irrad_diaria = (
+                        df_irrad_diaria.groupby('Dia_Data')['_Irradiacao_Intervalo_kWh_m2']
+                        .sum(min_count=1)
+                        .reset_index(name='Irradiacao_kWh_m2')
+                    )
+                    df_diario_energia = df_diario_energia.merge(df_irrad_diaria, on='Dia_Data', how='left')
+                    denominador_irrad = df_diario_energia['Irradiacao_kWh_m2'].where(
+                        df_diario_energia['Irradiacao_kWh_m2'] > 0
+                    )
+                    df_diario_energia['Energia_por_Irradiacao'] = (
+                        df_diario_energia['Energia_kWh'] / denominador_irrad
+                    )
+
+                # Dias com menos de 75% da quantidade típica de amostras não entram
+                # na referência nem na classificação de anomalia, pois podem estar incompletos.
+                amostras_tipicas = df_diario_energia['Amostras'].median()
+                if pd.notna(amostras_tipicas) and amostras_tipicas > 0:
+                    df_diario_energia['Dados_Completos'] = df_diario_energia['Amostras'] >= (0.75 * amostras_tipicas)
+                else:
+                    df_diario_energia['Dados_Completos'] = False
+
+                if irrad_col:
+                    IRRADIACAO_MINIMA_REFERENCIA = 0.5
+                    condicao_referencia = (
+                        df_diario_energia['Irradiacao_kWh_m2'].notna()
+                        & (df_diario_energia['Irradiacao_kWh_m2'] >= IRRADIACAO_MINIMA_REFERENCIA)
+                        & df_diario_energia['Dados_Completos']
+                        & df_diario_energia['Energia_por_Irradiacao'].notna()
+                        & (df_diario_energia['Energia_por_Irradiacao'] > 0)
+                    )
+                    dias_com_irradiacao = df_diario_energia.loc[condicao_referencia].copy()
+                    referencia_mediana_global = (
+                        float(dias_com_irradiacao['Energia_por_Irradiacao'].median())
+                        if not dias_com_irradiacao.empty else None
+                    )
+                    referencia_media_global = (
+                        float(dias_com_irradiacao['Energia_por_Irradiacao'].mean())
+                        if not dias_com_irradiacao.empty else None
+                    )
+
+                    metodos_referencia = [
+                        "Mediana do mesmo mês do ano (recomendada)",
+                        "Mediana do histórico completo",
+                        "Média do histórico completo",
+                        "Valor manual"
+                    ]
+                    col_ref, col_sens, col_badge = st.columns([3, 5, 1])
+                    with col_ref:
+                        metodo_referencia = st.selectbox(
+                            "Como definir a referência?",
+                            options=metodos_referencia,
+                            index=0,
+                            key="metodo_referencia_anomalia",
+                            help=(
+                                "A mediana do mesmo mês compara cada mês do calendário com o mesmo mês dos outros anos. "
+                                "Se houver menos de 5 dias válidos naquele mês, usa a mediana global."
+                            )
+                        )
+                    with col_sens:
+                        limite_amostras = st.slider(
+                            "Sensibilidade para sinalizar desempenho abaixo da referência:",
+                            min_value=10,
+                            max_value=50,
+                            value=20,
+                            step=5,
+                            format="%d",
+                            help=(
+                                "Exemplo: 25% sinaliza quando o índice diário fica abaixo de 75% da referência. "
+                                "Isso não representa uma tolerância oficial do fabricante."
+                            )
+                        )
+                    with col_badge:
+                        st.markdown(
+                            f'<div class="sensitivity-badge">{limite_amostras}%</div>',
+                            unsafe_allow_html=True
+                        )
+
+                    referencia_manual = None
+                    if metodo_referencia == "Valor manual":
+                        valor_padrao_manual = referencia_mediana_global if referencia_mediana_global and referencia_mediana_global > 0 else 0.5
+                        referencia_manual = st.number_input(
+                            "Índice de referência manual (kWh ÷ kWh/m²)",
+                            min_value=0.0001,
+                            max_value=100000.0,
+                            value=float(valor_padrao_manual),
+                            step=0.01,
+                            format="%.4f",
+                            help=(
+                                "Informe o índice energia/irradiação que deseja adotar como meta de comparação. "
+                                "Use um valor obtido de um período comprovadamente saudável ou definido em um estudo técnico."
+                            )
+                        )
+
+                    # A referência é materializada por dia para que cada linha da tabela
+                    # mostre exatamente o valor usado em sua classificação.
+                    df_diario_energia['Referencia_Indice'] = float('nan')
+                    df_diario_energia['Dias_Referencia'] = 0
+                    df_diario_energia['Metodo_Referencia_Usado'] = 'Sem referência suficiente'
+
+                    if metodo_referencia == "Mediana do mesmo mês do ano (recomendada)":
+                        estatisticas_mensais = (
+                            dias_com_irradiacao.groupby('Mes_Num')['Energia_por_Irradiacao']
+                            .agg(['median', 'count'])
+                        )
+                        for mes_num, estatistica in estatisticas_mensais.iterrows():
+                            mascara_mes = df_diario_energia['Mes_Num'] == int(mes_num)
+                            quantidade_mes = int(estatistica['count'])
+                            if quantidade_mes >= 5:
+                                df_diario_energia.loc[mascara_mes, 'Referencia_Indice'] = float(estatistica['median'])
+                                df_diario_energia.loc[mascara_mes, 'Dias_Referencia'] = quantidade_mes
+                                df_diario_energia.loc[mascara_mes, 'Metodo_Referencia_Usado'] = f'Mediana de {quantidade_mes} dias do mesmo mês'
+                            elif referencia_mediana_global is not None:
+                                df_diario_energia.loc[mascara_mes, 'Referencia_Indice'] = referencia_mediana_global
+                                df_diario_energia.loc[mascara_mes, 'Dias_Referencia'] = len(dias_com_irradiacao)
+                                df_diario_energia.loc[mascara_mes, 'Metodo_Referencia_Usado'] = f'Mediana global (fallback: {quantidade_mes} dias no mês)'
+                        # Meses sem nenhuma observação válida também recebem a mediana global, se existir.
+                        meses_sem_linha = ~df_diario_energia['Mes_Num'].isin(estatisticas_mensais.index)
+                        if referencia_mediana_global is not None:
+                            df_diario_energia.loc[meses_sem_linha, 'Referencia_Indice'] = referencia_mediana_global
+                            df_diario_energia.loc[meses_sem_linha, 'Dias_Referencia'] = len(dias_com_irradiacao)
+                            df_diario_energia.loc[meses_sem_linha, 'Metodo_Referencia_Usado'] = 'Mediana global (sem amostra mensal)'
+
+                    elif metodo_referencia == "Mediana do histórico completo":
+                        if referencia_mediana_global is not None:
+                            df_diario_energia['Referencia_Indice'] = referencia_mediana_global
+                            df_diario_energia['Dias_Referencia'] = len(dias_com_irradiacao)
+                            df_diario_energia['Metodo_Referencia_Usado'] = 'Mediana do histórico completo'
+
+                    elif metodo_referencia == "Média do histórico completo":
+                        if referencia_media_global is not None:
+                            df_diario_energia['Referencia_Indice'] = referencia_media_global
+                            df_diario_energia['Dias_Referencia'] = len(dias_com_irradiacao)
+                            df_diario_energia['Metodo_Referencia_Usado'] = 'Média do histórico completo'
+
+                    elif metodo_referencia == "Valor manual":
+                        df_diario_energia['Referencia_Indice'] = float(referencia_manual)
+                        df_diario_energia['Dias_Referencia'] = 0
+                        df_diario_energia['Metodo_Referencia_Usado'] = 'Referência manual definida pelo usuário'
+
+                    df_diario_energia['Limite_Alerta'] = (
+                        df_diario_energia['Referencia_Indice'] * (1 - limite_amostras / 100)
+                    )
+                    df_diario_energia['Desvio_Referencia_pct'] = (
+                        (df_diario_energia['Energia_por_Irradiacao'] / df_diario_energia['Referencia_Indice'] - 1) * 100
+                    )
+
+                    condicao_comparavel = (
+                        df_diario_energia['Irradiacao_kWh_m2'].notna()
+                        & (df_diario_energia['Irradiacao_kWh_m2'] >= IRRADIACAO_MINIMA_REFERENCIA)
+                        & df_diario_energia['Dados_Completos']
+                        & df_diario_energia['Energia_por_Irradiacao'].notna()
+                    )
+                    condicao_com_referencia = (
+                        condicao_comparavel
+                        & df_diario_energia['Referencia_Indice'].notna()
+                        & (df_diario_energia['Referencia_Indice'] > 0)
+                    )
+                    df_diario_energia['Classificacao'] = 'Sem irradiância suficiente'
+                    df_diario_energia.loc[
+                        condicao_comparavel & ~condicao_com_referencia,
+                        'Classificacao'
+                    ] = 'Sem referência suficiente'
+                    df_diario_energia.loc[condicao_com_referencia, 'Classificacao'] = 'Dentro da referência'
+                    condicao_anomalia = (
+                        condicao_com_referencia
+                        & (df_diario_energia['Energia_por_Irradiacao'] < df_diario_energia['Limite_Alerta'])
+                    )
+                    df_diario_energia.loc[condicao_anomalia, 'Classificacao'] = 'Possível anomalia'
+                else:
+                    limite_amostras = 20
+                    df_diario_energia['Classificacao'] = 'Menor geração (sem ajuste por irradiância)'
+
+                df_diario_energia.loc[~df_diario_energia['Dados_Completos'], 'Classificacao'] = 'Dados incompletos'
+
+                if not df_diario_energia.empty:
+                    menor_dia = df_diario_energia.loc[df_diario_energia['Energia_kWh'].idxmin()]
+                    maior_dia = df_diario_energia.loc[df_diario_energia['Energia_kWh'].idxmax()]
+                    ka, kb, kc = st.columns(3)
+                    with ka:
+                        st.metric("Menor geração diária", f"{menor_dia['Energia_kWh']:.2f} kWh", delta=menor_dia['Dia_Data'].strftime('%d/%m/%Y'), delta_color="off")
+                    with kb:
+                        st.metric("Maior geração diária", f"{maior_dia['Energia_kWh']:.2f} kWh", delta=maior_dia['Dia_Data'].strftime('%d/%m/%Y'), delta_color="off")
+                    with kc:
+                        qtd_anomalias = int((df_diario_energia['Classificacao'] == 'Possível anomalia').sum())
+                        st.metric("Possíveis anomalias", str(qtd_anomalias))
+
+                    if irrad_col:
+                        met_ref_col, met_ref_dias_col, met_irrad_col = st.columns(3)
+                        with met_ref_col:
+                            if metodo_referencia == "Mediana do mesmo mês do ano (recomendada)":
+                                valor_ref_card = f"{referencia_mediana_global:.4f}" if referencia_mediana_global is not None else "N/A"
+                                st.metric("Mediana global de apoio", valor_ref_card)
+                            elif metodo_referencia == "Mediana do histórico completo":
+                                valor_ref_card = f"{referencia_mediana_global:.4f}" if referencia_mediana_global is not None else "N/A"
+                                st.metric("Referência global", valor_ref_card)
+                            elif metodo_referencia == "Média do histórico completo":
+                                valor_ref_card = f"{referencia_media_global:.4f}" if referencia_media_global is not None else "N/A"
+                                st.metric("Referência global", valor_ref_card)
+                            else:
+                                st.metric("Referência manual", f"{referencia_manual:.4f}")
+                        with met_ref_dias_col:
+                            st.metric("Dias válidos para referência", str(len(dias_com_irradiacao)))
+                        with met_irrad_col:
+                            st.metric("Irradiação mínima comparável", "0,50 kWh/m²/dia")
+
+                        st.caption(
+                            f"Método selecionado: **{metodo_referencia}**. Sensibilidade: **{limite_amostras}%**. "
+                            "A referência é um índice relativo da própria série histórica; ela não representa uma meta de fabricante."
+                        )
+
+                    df_energia_plot = df_diario_energia.sort_values('Dia_Data')
+                    fig_energia_dias = px.bar(
+                        df_energia_plot,
+                        x='Dia_Data',
+                        y='Energia_kWh',
+                        color='Classificacao',
+                        title="Energia estimada por dia e classificação",
+                        color_discrete_map={
+                            'Dentro da referência': '#25A56A',
+                            'Possível anomalia': '#E74C3C',
+                            'Menor geração (sem ajuste por irradiância)': '#E67E22',
+                            'Sem referência suficiente': '#7F8C8D',
+                            'Sem irradiância suficiente': '#3498DB',
+                            'Dados incompletos': '#8E44AD'
+                        }
+                    )
+                    fig_energia_dias.update_layout(
+                        xaxis_title="Dia",
+                        yaxis_title="Energia estimada (kWh)",
+                        hovermode="x unified",
+                        margin=dict(l=15, r=15, t=65, b=15)
+                    )
+                    exibir_grafico(fig_energia_dias)
+
+                    if irrad_col:
+                        # Gráfico específico para tornar visível a referência usada na classificação.
+                        df_indice_plot = df_diario_energia.loc[condicao_com_referencia].sort_values('Dia_Data').copy()
+                        if not df_indice_plot.empty:
+                            fig_indice_ref = go.Figure()
+                            fig_indice_ref.add_trace(go.Scatter(
+                                x=df_indice_plot['Dia_Data'],
+                                y=df_indice_plot['Energia_por_Irradiacao'],
+                                mode='lines+markers',
+                                name='Índice diário observado',
+                                line=dict(color='#2D9CDB', width=2),
+                                marker=dict(size=6),
+                                customdata=df_indice_plot[['Referencia_Indice', 'Limite_Alerta', 'Desvio_Referencia_pct']],
+                                hovertemplate=(
+                                    'Dia: %{x|%d/%m/%Y}<br>Índice observado: %{y:.4f}'
+                                    '<br>Referência: %{customdata[0]:.4f}'
+                                    '<br>Limite de alerta: %{customdata[1]:.4f}'
+                                    '<br>Desvio: %{customdata[2]:.1f}%<extra></extra>'
+                                )
+                            ))
+                            fig_indice_ref.add_trace(go.Scatter(
+                                x=df_indice_plot['Dia_Data'],
+                                y=df_indice_plot['Referencia_Indice'],
+                                mode='lines',
+                                name='Referência aplicada',
+                                line=dict(color='#25A56A', width=2, dash='solid')
+                            ))
+                            fig_indice_ref.add_trace(go.Scatter(
+                                x=df_indice_plot['Dia_Data'],
+                                y=df_indice_plot['Limite_Alerta'],
+                                mode='lines',
+                                name=f'Limite de alerta (-{limite_amostras}%)',
+                                line=dict(color='#E74C3C', width=2, dash='dash')
+                            ))
+                            fig_indice_ref.update_layout(
+                                title="Índice energia/irradiação: dias observados × referência",
+                                xaxis_title="Dia",
+                                yaxis_title="Índice energia/irradiação (kWh ÷ kWh/m²)",
+                                hovermode="x unified",
+                                margin=dict(l=15, r=15, t=65, b=15),
+                                legend_title="Séries"
+                            )
+                            exibir_grafico(fig_indice_ref)
+
+                        st.markdown("#### Dias com possível desempenho abaixo da referência")
+                        st.caption(
+                            "A tabela mostra o índice medido, a referência realmente aplicada àquela data e o limite "
+                            "abaixo do qual o dia é sinalizado. Em referências sazonais, o valor pode variar conforme o mês."
+                        )
+                        df_suspeitos = df_diario_energia[
+                            df_diario_energia['Classificacao'].isin(['Possível anomalia', 'Dados incompletos'])
+                        ].copy()
+                        if not df_suspeitos.empty:
+                            colunas_tabela = [
+                                'Dia_Data', 'Energia_kWh', 'Irradiacao_kWh_m2',
+                                'Energia_por_Irradiacao', 'Referencia_Indice', 'Limite_Alerta',
+                                'Desvio_Referencia_pct', 'Dias_Referencia',
+                                'Metodo_Referencia_Usado', 'Amostras', 'Classificacao'
+                            ]
+                            tabela_suspeitos = df_suspeitos[colunas_tabela].sort_values(
+                                ['Classificacao', 'Desvio_Referencia_pct'],
+                                ascending=[True, True],
+                                na_position='last'
+                            ).rename(columns={
+                                'Dia_Data': 'Dia',
+                                'Energia_kWh': 'Energia (kWh)',
+                                'Irradiacao_kWh_m2': 'Irradiação (kWh/m²)',
+                                'Energia_por_Irradiacao': 'Índice observado',
+                                'Referencia_Indice': 'Referência usada',
+                                'Limite_Alerta': 'Limite de alerta',
+                                'Desvio_Referencia_pct': 'Desvio da referência (%)',
+                                'Dias_Referencia': 'Dias na referência',
+                                'Metodo_Referencia_Usado': 'Método aplicado',
+                                'Amostras': 'Amostras',
+                                'Classificacao': 'Classificação'
+                            })
+                            st.dataframe(
+                                tabela_suspeitos,
+                                use_container_width=True,
+                                hide_index=True,
+                                column_config={
+                                    'Energia (kWh)': st.column_config.NumberColumn(format='%.4f'),
+                                    'Irradiação (kWh/m²)': st.column_config.NumberColumn(format='%.4f'),
+                                    'Índice observado': st.column_config.NumberColumn(format='%.4f'),
+                                    'Referência usada': st.column_config.NumberColumn(format='%.4f'),
+                                    'Limite de alerta': st.column_config.NumberColumn(format='%.4f'),
+                                    'Desvio da referência (%)': st.column_config.NumberColumn(format='%.1f%%')
+                                }
+                            )
+                        else:
+                            st.success("Nenhum dia foi sinalizado pelo critério selecionado.")
+                        st.info(
+                            "A classificação é um alerta estatístico, não um diagnóstico de falha. Sombreamento, sujeira, "
+                            "indisponibilidade, temperatura, diferenças de amostragem e falhas de sensores também podem "
+                            "influenciar o resultado. Investigue os dias sinalizados antes de concluir que existe defeito."
+                        )
+                    else:
+                        st.warning(
+                            "Não foi identificada uma coluna de irradiância. O painel mostra os dias de menor geração, "
+                            "mas não classifica esses dias como anomalias de desempenho, pois não é possível separar "
+                            "baixa radiação de possível falha usando apenas potência."
+                        )
+                        st.dataframe(
+                            df_diario_energia.nsmallest(10, 'Energia_kWh')[['Dia_Data', 'Energia_kWh', 'Amostras', 'Classificacao']],
+                            use_container_width=True,
+                            hide_index=True
+                        )
+                else:
+                    st.info("Não há registros suficientes de potência para calcular a geração diária.")
+            else:
+                st.info(
+                    "Não encontrei uma coluna identificável como potência. Para calcular energia diária "
+                    "e procurar dias com baixa geração, inclua uma coluna cujo nome contenha 'Power' ou 'Potência'."
+                )
+
+            # --- EXPANDER PARA INSPEÇÃO DA PLANILHA ---
+            with st.expander("🔍 Inspecionar Tabela Completa e Dados Brutos"):
+                st.dataframe(df, use_container_width=True)
+
     else:
-        about_page(df, raw_columns)
-
+        st.info("Por favor, carregue a planilha de dados no menu lateral para iniciar o sistema.")
 
 if __name__ == "__main__":
     main()
