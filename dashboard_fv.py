@@ -793,6 +793,80 @@ def criar_grafico_base(df, x_col, y_col, titulo, tipo_grafico, cor='#2980B9'):
     return fig
 
 
+def variavel_e_potencia(nome_coluna):
+    """Identifica potência elétrica medida, sem confundir com fator de potência."""
+    nome = str(nome_coluna).strip().lower()
+    if "power factor" in nome or "fator de potência" in nome or "fator de potencia" in nome:
+        return False
+    return "power" in nome or "potência" in nome or "potencia" in nome
+
+
+def preparar_visao_semestral(df_sem, variavel_y, agregacao):
+    """Gera médias mensais ou energia diária/mensal estimada para potência."""
+    chaves_mes = ['Mes_Num', 'Nome_Mes_Formatado']
+
+    if variavel_e_potencia(variavel_y):
+        # Converte potência instantânea em energia por intervalo.
+        # Mantém a premissa de 15 minutos já utilizada nos demais cálculos do painel.
+        dados = df_sem.copy()
+        dados['_Energia_Intervalo_kWh'] = (
+            pd.to_numeric(dados[variavel_y], errors='coerce') * 0.25 / 1000
+        )
+        energia_diaria = (
+            dados.groupby(['Dia_Data'] + chaves_mes)['_Energia_Intervalo_kWh']
+            .sum(min_count=1)
+            .reset_index()
+        )
+
+        if agregacao == "Soma dos dias (kWh)":
+            resultado = (
+                energia_diaria.groupby(chaves_mes)['_Energia_Intervalo_kWh']
+                .sum(min_count=1)
+                .reset_index()
+                .sort_values('Mes_Num')
+            )
+            return (
+                resultado,
+                '_Energia_Intervalo_kWh',
+                f'Geração total mensal estimada ({variavel_y})',
+                'Energia total estimada (kWh)'
+            )
+
+        # Média aritmética da energia diária de cada mês (kWh/dia).
+        resultado = (
+            energia_diaria.groupby(chaves_mes)['_Energia_Intervalo_kWh']
+            .mean()
+            .reset_index()
+            .sort_values('Mes_Num')
+        )
+        return (
+            resultado,
+            '_Energia_Intervalo_kWh',
+            f'Geração média diária por mês ({variavel_y})',
+            'Energia média diária (kWh/dia)'
+        )
+
+    # Para temperatura, irradiância, tensão etc., calcula a média diária
+    # e depois a média entre os dias do mês. Não há opção de soma.
+    medias_diarias = (
+        df_sem.groupby(['Dia_Data'] + chaves_mes)[variavel_y]
+        .mean()
+        .reset_index()
+    )
+    resultado = (
+        medias_diarias.groupby(chaves_mes)[variavel_y]
+        .mean()
+        .reset_index()
+        .sort_values('Mes_Num')
+    )
+    return (
+        resultado,
+        variavel_y,
+        f'Média dos dias por mês ({variavel_y})',
+        variavel_y
+    )
+
+
 def exibir_condicoes_termicas(df, variavel_y, irrad_col):
     """Exibe métricas térmicas em visão diária ou mensal."""
     st.markdown(f"### 🌡️ Condições térmicas — {variavel_y}")
@@ -1081,8 +1155,24 @@ def main():
                             semestre_sel = st.selectbox("Semestre:", semestres_disp, key='k_semestre_semestral')
                         
                         df_sem = df[(df['Ano_Num'] == ano_semestral) & (df['Semestre_Nome'] == semestre_sel)]
-                        df_sem_grp = df_sem.groupby(['Mes_Num', 'Nome_Mes_Formatado'])[variavel_y].mean().reset_index().sort_values('Mes_Num')
-                        fig_sem = criar_grafico_base(df_sem_grp, 'Nome_Mes_Formatado', variavel_y, f"Média Mensal ({semestre_sel}/{ano_semestral})", tipo_grafico, '#E67E22')
+                        agregacao_sem = "Média dos dias"
+                        if variavel_e_potencia(variavel_y):
+                            agregacao_sem = st.selectbox(
+                                "Como consolidar cada mês:",
+                                ["Média dos dias (kWh/dia)", "Soma dos dias (kWh)"],
+                                key="agregacao_visao_semestral_v2"
+                            )
+                        df_sem_grp, coluna_sem_y, titulo_sem, eixo_sem_y = preparar_visao_semestral(
+                            df_sem, variavel_y, agregacao_sem
+                        )
+                        titulo_sem = f"{titulo_sem} — {semestre_sel}/{ano_semestral}"
+                        fig_sem = criar_grafico_base(
+                            df_sem_grp, 'Nome_Mes_Formatado', coluna_sem_y,
+                            titulo_sem, tipo_grafico, '#E67E22'
+                        )
+                        fig_sem.update_layout(yaxis_title=eixo_sem_y)
+                        if variavel_e_potencia(variavel_y):
+                            st.caption("Cada leitura de potência é convertida em energia considerando intervalos de 15 minutos: média dos dias em kWh/dia ou soma dos dias em kWh.")
                         exibir_grafico(fig_sem)
 
                 # CARD 2: MENSAL
@@ -1127,8 +1217,24 @@ def main():
                         with cf2:
                             semestre_sel = st.selectbox("Semestre:", semestres_disp, key='foco_semestre')
                         df_sem = df[(df['Ano_Num'] == ano_semestral) & (df['Semestre_Nome'] == semestre_sel)]
-                        df_sem_grp = df_sem.groupby(['Mes_Num', 'Nome_Mes_Formatado'])[variavel_y].mean().reset_index().sort_values('Mes_Num')
-                        fig_sem = criar_grafico_base(df_sem_grp, 'Nome_Mes_Formatado', variavel_y, f"Evolução Semestral ({semestre_sel}/{ano_semestral})", tipo_grafico, '#E67E22')
+                        agregacao_sem = "Média dos dias"
+                        if variavel_e_potencia(variavel_y):
+                            agregacao_sem = st.selectbox(
+                                "Como consolidar cada mês:",
+                                ["Média dos dias (kWh/dia)", "Soma dos dias (kWh)"],
+                                key="agregacao_visao_semestral_v2"
+                            )
+                        df_sem_grp, coluna_sem_y, titulo_sem, eixo_sem_y = preparar_visao_semestral(
+                            df_sem, variavel_y, agregacao_sem
+                        )
+                        titulo_sem = f"{titulo_sem} — {semestre_sel}/{ano_semestral}"
+                        fig_sem = criar_grafico_base(
+                            df_sem_grp, 'Nome_Mes_Formatado', coluna_sem_y,
+                            titulo_sem, tipo_grafico, '#E67E22'
+                        )
+                        fig_sem.update_layout(yaxis_title=eixo_sem_y)
+                        if variavel_e_potencia(variavel_y):
+                            st.caption("Cada leitura de potência é convertida em energia considerando intervalos de 15 minutos: média dos dias em kWh/dia ou soma dos dias em kWh.")
                         exibir_grafico(fig_sem)
                     elif "Mensal" in opcao_foco:
                         cf1, cf2 = st.columns(2)
