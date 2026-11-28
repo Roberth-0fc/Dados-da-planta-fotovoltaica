@@ -1,4 +1,6 @@
 import io
+import base64
+from pathlib import Path
 from html import escape
 import streamlit as st
 import pandas as pd
@@ -8,6 +10,19 @@ from plotly.subplots import make_subplots
 
 # Configuração da página
 st.set_page_config(page_title="Monitoramento Fotovoltaico", page_icon="☀️", layout="wide")
+
+
+@st.cache_data(show_spinner=False)
+def carregar_fundo_dashboard():
+    """Carrega o fundo solar local e o converte em URL para uso no CSS."""
+    caminho_fundo = Path(__file__).resolve().with_name("fundo_painel_solar.webp")
+    if not caminho_fundo.exists():
+        return "none"
+    try:
+        conteudo = base64.b64encode(caminho_fundo.read_bytes()).decode("ascii")
+        return f'url("data:image/webp;base64,{conteudo}")'
+    except OSError:
+        return "none"
 
 def aplicar_estilo_interface(tema_visual: str):
     """Aplica uma identidade visual solar em tons suaves, sem depender do tema do navegador."""
@@ -37,34 +52,36 @@ def aplicar_estilo_interface(tema_visual: str):
             "hero_kicker_bg": "rgba(255, 255, 255, 0.48)",
             "hero_orb": "rgba(80, 145, 70, 0.34)",
             "hero_sun": "#88A92B",
+            "bg_overlay": "linear-gradient(115deg, rgba(242, 248, 252, 0.72), rgba(232, 243, 252, 0.57) 55%, rgba(247, 250, 244, 0.68))",
             "color_scheme": "light",
         }
     else:
         paleta = {
-            "app_bg": "#182820",
-            "sidebar_bg": "linear-gradient(180deg, #1B3027 0%, #20352B 100%)",
-            "panel": "#22372D",
-            "panel_alt": "#293F34",
-            "panel_hover": "#304B3D",
-            "text": "#ECF4EC",
-            "muted": "#B0C2B4",
-            "border": "#3C5948",
-            "accent": "#D7EC55",
-            "accent_2": "#39C58A",
-            "blue": "#78C7E8",
-            "shadow": "rgba(0, 0, 0, 0.22)",
-            "grid": "#3A5144",
-            "chart_paper": "#22372D",
-            "chart_plot": "#1D3027",
-            "chart_text": "#EAF3EB",
-            "chart_hover": "#30473A",
-            "hero_bg": "radial-gradient(circle at 86% 18%, rgba(215, 236, 85, 0.22), transparent 23%), radial-gradient(circle at 72% 110%, rgba(57, 197, 138, 0.22), transparent 34%), linear-gradient(115deg, #173D30 0%, #1D5642 48%, #264B3A 100%)",
+            "app_bg": "#06152D",
+            "sidebar_bg": "linear-gradient(180deg, rgba(3, 12, 31, 0.97) 0%, rgba(7, 29, 65, 0.95) 100%)",
+            "panel": "rgba(5, 22, 50, 0.88)",
+            "panel_alt": "rgba(9, 34, 72, 0.92)",
+            "panel_hover": "rgba(15, 53, 103, 0.96)",
+            "text": "#EDF7FF",
+            "muted": "#A9C6E8",
+            "border": "rgba(82, 157, 235, 0.40)",
+            "accent": "#FFC857",
+            "accent_2": "#24C7FF",
+            "blue": "#64D8FF",
+            "shadow": "rgba(0, 7, 24, 0.48)",
+            "grid": "#214A78",
+            "chart_paper": "rgba(5, 18, 42, 0.94)",
+            "chart_plot": "rgba(3, 14, 34, 0.88)",
+            "chart_text": "#EAF6FF",
+            "chart_hover": "#123665",
+            "hero_bg": "radial-gradient(circle at 86% 18%, rgba(255, 190, 66, 0.23), transparent 23%), radial-gradient(circle at 72% 110%, rgba(0, 183, 255, 0.25), transparent 34%), linear-gradient(115deg, #061A3B 0%, #073B70 48%, #082B55 100%)",
             "hero_text": "#FFFFFF",
-            "hero_sub": "rgba(244, 250, 242, 0.82)",
-            "hero_kicker_text": "#E4F58C",
-            "hero_kicker_bg": "rgba(8, 25, 18, 0.22)",
-            "hero_orb": "rgba(229, 247, 124, 0.42)",
-            "hero_sun": "#E9F77B",
+            "hero_sub": "rgba(239, 248, 255, 0.86)",
+            "hero_kicker_text": "#79E5FF",
+            "hero_kicker_bg": "rgba(3, 17, 43, 0.42)",
+            "hero_orb": "rgba(82, 202, 255, 0.48)",
+            "hero_sun": "#FFC94D",
+            "bg_overlay": "linear-gradient(115deg, rgba(2, 9, 25, 0.84), rgba(3, 17, 42, 0.70) 55%, rgba(2, 10, 27, 0.80))",
             "color_scheme": "dark",
         }
 
@@ -96,6 +113,8 @@ def aplicar_estilo_interface(tema_visual: str):
         --fv-hero-kicker-bg: {paleta['hero_kicker_bg']};
         --fv-hero-orb: {paleta['hero_orb']};
         --fv-hero-sun: {paleta['hero_sun']};
+        --fv-bg-image: {carregar_fundo_dashboard()};
+        --fv-bg-overlay: {paleta['bg_overlay']};
     }}
 
     html, body, .stApp, [data-testid="stApp"],
@@ -563,6 +582,25 @@ def aplicar_estilo_interface(tema_visual: str):
         .fv-hero {{ padding: 21px 19px; }}
         .fv-hero-orb {{ right: -28px; opacity: 0.45; }}
     }}
+
+    /* Fundo fotovoltaico: imagem panorâmica com camada azul para preservar a leitura. */
+    [data-testid="stAppViewContainer"] {{
+        background-image: var(--fv-bg-overlay), var(--fv-bg-image) !important;
+        background-size: cover, cover !important;
+        background-position: center, center !important;
+        background-attachment: fixed, fixed !important;
+        background-repeat: no-repeat, no-repeat !important;
+    }}
+    [data-testid="stMain"], [data-testid="stMainBlockContainer"], section.main {{
+        background: transparent !important;
+    }}
+    [data-testid="stSidebar"] {{
+        background: var(--fv-sidebar-bg) !important;
+        backdrop-filter: blur(12px);
+    }}
+    .fv-hero-orb {{
+        box-shadow: 0 0 0 13px rgba(70, 190, 255, 0.07), 0 0 0 27px rgba(70, 190, 255, 0.045);
+    }}
     </style>
     """, unsafe_allow_html=True)
 
@@ -587,8 +625,8 @@ def exibir_grafico(fig):
         papel, area, texto = "#F5F8F2", "#F0F5EE", "#30483A"
         grade, hover, template = "#DCE6DC", "#FFFFFF", "plotly_white"
     else:
-        papel, area, texto = "#22372D", "#1D3027", "#EAF3EB"
-        grade, hover, template = "#3A5144", "#30473A", "plotly_dark"
+        papel, area, texto = "rgba(5, 18, 42, 0.94)", "rgba(3, 14, 34, 0.88)", "#EAF6FF"
+        grade, hover, template = "#214A78", "#123665", "plotly_dark"
 
     fig.update_layout(
         template=template,
@@ -1115,7 +1153,7 @@ def main():
             # --- SEÇÃO DO GRÁFICO DE PIZZA / ROSCA E EXPLICAÇÃO ---
             st.markdown(f"### 🍕 Distribuição Média Mensal de `{variavel_y}`")
             
-            exp_col, pie_col = st.columns([1, 1.2])
+            exp_col, pie_col = st.columns([0.78, 1.65])
             
             with exp_col:
                 st.markdown("""
@@ -1132,19 +1170,94 @@ def main():
             
             with pie_col:
                 with st.container(border=True):
-                    df_pie_grp = df.groupby('Nome_Mes_Formatado')[variavel_y].mean().reset_index()
-                    df_pie_grp = df_pie_grp.dropna(subset=[variavel_y])
-                    fig_pie = px.pie(
-                        df_pie_grp, 
-                        values=variavel_y, 
-                        names='Nome_Mes_Formatado', 
-                        hole=0.4,
-                        title=f"Participação Percentual por Mês (`{variavel_y}`)",
-                        color_discrete_sequence=px.colors.qualitative.Set3
+                    # Mantém a média de cada mês, ordenada de janeiro a dezembro.
+                    df_pie_grp = (
+                        df.groupby(['Mes_Num', 'Nome_Mes_Formatado'])[variavel_y]
+                        .mean()
+                        .reset_index()
+                        .dropna(subset=[variavel_y])
+                        .sort_values('Mes_Num')
                     )
-                    fig_pie.update_traces(textinfo='percent+label')
-                    fig_pie.update_layout(margin=dict(l=10, r=10, t=35, b=10))
-                    exibir_grafico(fig_pie)
+
+                    if not df_pie_grp.empty:
+                        nomes_pie = df_pie_grp['Nome_Mes_Formatado'].astype(str).tolist()
+                        valores_pie = df_pie_grp[variavel_y].astype(float).tolist()
+
+                        # Face superior viva + camada inferior escurecida para simular espessura 3D.
+                        cores_face = [
+                            '#12DDF5', '#FFA20A', '#1678FF', '#FF354F',
+                            '#B34BFF', '#8CEB00', '#00D6A0', '#FF7138',
+                            '#EC4899', '#A78BFA', '#14B8A6', '#EAB308'
+                        ]
+                        cores_lateral = [
+                            '#087F99', '#985900', '#0B3F91', '#9D1D31',
+                            '#622A91', '#477600', '#006E55', '#963D1C',
+                            '#8F245D', '#5D4D9A', '#0B675D', '#8E6908'
+                        ]
+                        cores_face = cores_face[:len(nomes_pie)]
+                        cores_lateral = cores_lateral[:len(nomes_pie)]
+
+                        fig_pie = go.Figure()
+                        fig_pie.add_trace(go.Pie(
+                            labels=nomes_pie,
+                            values=valores_pie,
+                            hole=0.40,
+                            sort=False,
+                            direction='clockwise',
+                            rotation=90,
+                            domain=dict(x=[0.02, 0.76], y=[0.035, 0.815]),
+                            marker=dict(
+                                colors=cores_lateral,
+                                line=dict(color='rgba(1, 8, 24, 0.95)', width=2)
+                            ),
+                            textinfo='none',
+                            hoverinfo='skip',
+                            showlegend=False
+                        ))
+                        fig_pie.add_trace(go.Pie(
+                            labels=nomes_pie,
+                            values=valores_pie,
+                            hole=0.40,
+                            sort=False,
+                            direction='clockwise',
+                            rotation=90,
+                            domain=dict(x=[0.02, 0.76], y=[0.14, 0.92]),
+                            marker=dict(
+                                colors=cores_face,
+                                line=dict(color='rgba(226, 248, 255, 0.95)', width=2.2)
+                            ),
+                            pull=[0.012] * len(nomes_pie),
+                            textinfo='label+percent',
+                            textposition='inside',
+                            insidetextorientation='horizontal',
+                            insidetextfont=dict(color='#FFFFFF', size=13, family='Inter, Arial, sans-serif'),
+                            showlegend=True,
+                            hovertemplate='<b>%{label}</b><br>Média: %{value:.3f}<br>Participação: %{percent}<extra></extra>'
+                        ))
+                        fig_pie.update_layout(
+                            title=f"Participação Percentual por Mês (`{variavel_y}`)",
+                            height=500,
+                            margin=dict(l=8, r=12, t=35, b=8),
+                            legend=dict(
+                                x=0.80, y=0.83,
+                                orientation='v',
+                                bgcolor='rgba(3, 15, 38, 0.62)',
+                                bordercolor='rgba(83, 172, 255, 0.42)',
+                                borderwidth=1,
+                                font=dict(color='#EAF6FF', size=13)
+                            ),
+                            annotations=[dict(
+                                text='<b>MÉDIA</b><br>POR MÊS',
+                                x=0.39, y=0.53,
+                                showarrow=False,
+                                align='center',
+                                font=dict(color='#DDF5FF', size=12, family='Inter, Arial, sans-serif')
+                            )],
+                            uniformtext=dict(minsize=10, mode='hide')
+                        )
+                        exibir_grafico(fig_pie)
+                    else:
+                        st.info("Não há valores válidos para montar a distribuição mensal.")
 
             st.divider()
 
