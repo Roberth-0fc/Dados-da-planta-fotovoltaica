@@ -3,6 +3,7 @@ import base64
 from pathlib import Path
 from html import escape
 import streamlit as st
+import streamlit.components.v1 as components
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
@@ -4877,46 +4878,260 @@ def exibir_indicador_animado(titulo, valor, icone, classe_icone, descricao):
 
 
 def exibir_animacao_experimento():
-    """Exibe uma cena decorativa FVF × FV, sem controles ou interação com os dados."""
+    """Exibe a cena decorativa FVF × FV em um iframe isolado.
+
+    O iframe evita que o sanitizador do st.markdown transforme o SVG em texto.
+    A animação é apenas visual e não modifica dados, filtros ou gráficos.
+    """
     imagem = carregar_imagem_experimento()
     if not imagem:
         return
 
-    st.markdown(
-        f"""
-        <div class="fv-experiment-scene"
-             role="img"
-             aria-label="Dois módulos fotovoltaicos flutuantes sobre a água e dois módulos fotovoltaicos instalados no solo">
-            <img class="fv-experiment-photo" src="{imagem}" alt="" />
-            <div class="fv-water-shimmer"></div>
-
-            <svg class="fv-scene-outline" viewBox="0 0 1000 300"
-                 preserveAspectRatio="none" aria-hidden="true">
-                <path class="fv-outline-water"
-                      d="M 42,160 C 48,122 80,100 130,94
-                         L 394,78 C 435,82 467,105 484,139
-                         L 457,197 C 400,226 166,229 69,196
-                         C 45,187 34,174 42,160 Z" />
-                <path class="fv-outline-soil"
-                      d="M 548,153 C 559,111 590,82 642,81
-                         L 944,66 C 977,73 992,104 979,143
-                         L 950,213 C 870,242 661,244 568,211
-                         C 540,199 534,174 548,153 Z" />
-            </svg>
-
-            <div class="fv-scene-label fv-scene-label--floating">
-                <span class="fv-scene-label-icon">≋</span>
-                FLUTUANTE · 2 MÓDULOS
-            </div>
-            <div class="fv-scene-label fv-scene-label--soil">
-                <span class="fv-scene-label-icon">◆</span>
-                SOLO · 2 MÓDULOS
-            </div>
+    html_cena = """<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+    * { box-sizing: border-box; }
+    html, body {
+        width: 100%;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        background: transparent;
+        font-family: Inter, Arial, sans-serif;
+    }
+    .fv-experiment-scene {
+        position: relative;
+        isolation: isolate;
+        display: block;
+        width: 100%;
+        aspect-ratio: 1600 / 471;
+        min-height: 145px;
+        margin: 0;
+        overflow: hidden;
+        border: 1px solid rgba(82, 157, 235, 0.40);
+        border-radius: 16px;
+        background: #06152D;
+        box-shadow: 0 10px 28px rgba(0, 7, 24, 0.32);
+    }
+    .fv-experiment-photo {
+        position: absolute;
+        z-index: 0;
+        inset: 0;
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        object-position: center;
+    }
+    .fv-experiment-scene::after {
+        content: "";
+        position: absolute;
+        z-index: 1;
+        inset: 0;
+        pointer-events: none;
+        border-radius: inherit;
+        background: linear-gradient(90deg,
+            rgba(2, 12, 28, 0.07), transparent 48%, rgba(15, 12, 2, 0.05));
+    }
+    .fv-water-shimmer {
+        position: absolute;
+        z-index: 1;
+        left: 0;
+        bottom: 0;
+        width: 59%;
+        height: 58%;
+        pointer-events: none;
+        opacity: 0.28;
+        mix-blend-mode: screen;
+        background: repeating-linear-gradient(
+            166deg,
+            transparent 0 13px,
+            rgba(106, 229, 255, 0.00) 14px,
+            rgba(106, 229, 255, 0.34) 16px,
+            rgba(106, 229, 255, 0.00) 19px,
+            transparent 28px
+        );
+        background-size: 220% 180%;
+        -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 20%, #000 100%);
+        mask-image: linear-gradient(180deg, transparent 0%, #000 20%, #000 100%);
+        animation: fvWaterDrift 13s ease-in-out infinite alternate;
+    }
+    .fv-scene-outline {
+        position: absolute;
+        z-index: 2;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        overflow: visible;
+        pointer-events: none;
+    }
+    .fv-scene-outline path {
+        fill: none;
+        stroke-width: 2.5;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        stroke-dasharray: 11 8;
+        animation: fvOutlineFlow 18s linear infinite;
+    }
+    .fv-scene-outline .fv-outline-water {
+        stroke: #22DFFF;
+        filter: drop-shadow(0 0 4px rgba(34, 223, 255, 0.95))
+                drop-shadow(0 0 10px rgba(34, 223, 255, 0.65));
+    }
+    .fv-scene-outline .fv-outline-soil {
+        stroke: #FFC447;
+        filter: drop-shadow(0 0 4px rgba(255, 196, 71, 0.95))
+                drop-shadow(0 0 10px rgba(255, 196, 71, 0.60));
+        animation-direction: reverse;
+    }
+    .fv-scene-label {
+        position: absolute;
+        z-index: 3;
+        top: 5.5%;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 7px 15px;
+        border: 1px solid var(--scene-accent);
+        border-radius: 999px;
+        color: #F6FBFF;
+        font-size: clamp(9px, 0.88vw, 13px);
+        font-weight: 800;
+        line-height: 1.15;
+        letter-spacing: 0.025em;
+        white-space: nowrap;
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+        animation: fvSceneBadgeGlow 4s ease-in-out infinite;
+    }
+    .fv-scene-label--floating {
+        left: 11%;
+        --scene-accent: #45E7FF;
+        background: linear-gradient(110deg, rgba(0, 35, 66, 0.88), rgba(0, 112, 151, 0.74));
+        box-shadow: 0 0 13px rgba(34, 223, 255, 0.52), inset 0 0 10px rgba(34, 223, 255, 0.10);
+    }
+    .fv-scene-label--soil {
+        right: 11%;
+        --scene-accent: #FFD36A;
+        background: linear-gradient(110deg, rgba(57, 38, 0, 0.86), rgba(118, 79, 0, 0.72));
+        box-shadow: 0 0 13px rgba(255, 196, 71, 0.48), inset 0 0 10px rgba(255, 196, 71, 0.10);
+        animation-delay: 1.2s;
+    }
+    .fv-scene-label-icon { font-size: 1.15em; line-height: 1; }
+    .fv-scene-label--floating::after,
+    .fv-scene-label--soil::after {
+        content: "";
+        position: absolute;
+        left: 50%;
+        top: 100%;
+        width: 2px;
+        height: clamp(18px, 3vw, 39px);
+        transform: translateX(-50%);
+        background: linear-gradient(var(--scene-accent), rgba(255,255,255,0.08));
+        box-shadow: 0 0 8px var(--scene-accent);
+        opacity: 0.9;
+    }
+    .fv-scene-label--floating::before,
+    .fv-scene-label--soil::before {
+        content: "";
+        position: absolute;
+        left: 50%;
+        top: calc(100% + clamp(18px, 3vw, 39px) - 4px);
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        transform: translateX(-50%);
+        background: var(--scene-accent);
+        box-shadow: 0 0 8px 3px var(--scene-accent);
+    }
+    @keyframes fvWaterDrift {
+        0% { background-position: 0% 45%; opacity: 0.17; }
+        50% { opacity: 0.31; }
+        100% { background-position: 100% 55%; opacity: 0.22; }
+    }
+    @keyframes fvOutlineFlow { to { stroke-dashoffset: -152; } }
+    @keyframes fvSceneBadgeGlow {
+        0%, 100% { filter: brightness(1); }
+        50% { filter: brightness(1.16); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .fv-water-shimmer, .fv-scene-outline path, .fv-scene-label {
+            animation: none !important;
+        }
+    }
+    @media (max-width: 760px) {
+        .fv-experiment-scene { aspect-ratio: 2.3 / 1; min-height: 155px; }
+        .fv-scene-label {
+            top: 6%;
+            padding: 6px 9px;
+            gap: 5px;
+            font-size: 8px;
+        }
+        .fv-scene-label--floating { left: 3%; }
+        .fv-scene-label--soil { right: 3%; }
+        .fv-scene-label--floating::after,
+        .fv-scene-label--soil::after { height: 18px; }
+        .fv-scene-label--floating::before,
+        .fv-scene-label--soil::before { top: calc(100% + 14px); }
+    }
+</style>
+</head>
+<body>
+    <div class="fv-experiment-scene" role="img"
+         aria-label="Dois módulos fotovoltaicos flutuantes sobre a água e dois módulos fotovoltaicos instalados no solo">
+        <img class="fv-experiment-photo" src="__EXPERIMENTO_IMAGE__" alt="">
+        <div class="fv-water-shimmer" aria-hidden="true"></div>
+        <svg class="fv-scene-outline" viewBox="0 0 1000 300"
+             preserveAspectRatio="none" aria-hidden="true">
+            <path class="fv-outline-water"
+                  d="M 42,160 C 48,122 80,100 130,94
+                     L 394,78 C 435,82 467,105 484,139
+                     L 457,197 C 400,226 166,229 69,196
+                     C 45,187 34,174 42,160 Z"></path>
+            <path class="fv-outline-soil"
+                  d="M 548,153 C 559,111 590,82 642,81
+                     L 944,66 C 977,73 992,104 979,143
+                     L 950,213 C 870,242 661,244 568,211
+                     C 540,199 534,174 548,153 Z"></path>
+        </svg>
+        <div class="fv-scene-label fv-scene-label--floating">
+            <span class="fv-scene-label-icon">≋</span>
+            FLUTUANTE · 2 MÓDULOS
         </div>
-        """,
-        unsafe_allow_html=True
-    )
+        <div class="fv-scene-label fv-scene-label--soil">
+            <span class="fv-scene-label-icon">◆</span>
+            SOLO · 2 MÓDULOS
+        </div>
+    </div>
+    <script>
+        (function () {
+            const scene = document.querySelector('.fv-experiment-scene');
+            if (!scene) return;
+            const sendHeight = () => {
+                const height = Math.ceil(scene.getBoundingClientRect().height + 2);
+                window.parent.postMessage({
+                    isStreamlitMessage: true,
+                    type: 'streamlit:setFrameHeight',
+                    height: height
+                }, '*');
+            };
+            window.addEventListener('load', sendHeight);
+            window.addEventListener('resize', sendHeight);
+            if ('ResizeObserver' in window) {
+                new ResizeObserver(sendHeight).observe(scene);
+            }
+            requestAnimationFrame(sendHeight);
+        })();
+    </script>
+</body>
+</html>"""
 
+    html_cena = html_cena.replace("__EXPERIMENTO_IMAGE__", imagem)
+    components.html(html_cena, height=470, scrolling=False)
 
 def exibir_grafico(fig):
     """Padroniza somente a aparência dos gráficos; não altera dados ou séries."""
