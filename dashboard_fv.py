@@ -24,6 +24,19 @@ def carregar_fundo_dashboard():
     except OSError:
         return "none"
 
+@st.cache_data(show_spinner=False)
+def carregar_imagem_experimento():
+    """Carrega a imagem panorâmica da comparação FVF × FV."""
+    caminho = Path(__file__).resolve().with_name("experimento_fotovoltaico.webp")
+    if not caminho.exists():
+        return ""
+    try:
+        conteudo = base64.b64encode(caminho.read_bytes()).decode("ascii")
+        return f"data:image/webp;base64,{conteudo}"
+    except OSError:
+        return ""
+
+
 def aplicar_estilo_interface(tema_visual: str):
     """Aplica uma identidade visual solar em tons suaves, sem depender do tema do navegador."""
     if tema_visual == "Claro suave":
@@ -577,6 +590,189 @@ def aplicar_estilo_interface(tema_visual: str):
         box-sizing: border-box !important;
     }}
 
+    /* Cena panorâmica decorativa do experimento FVF × FV.
+       A animação fica isolada desta seção e não interfere nos gráficos Plotly. */
+    .fv-experiment-scene {{
+        position: relative;
+        isolation: isolate;
+        width: 100%;
+        aspect-ratio: 3.4 / 1;
+        min-height: 145px;
+        margin: 12px 0 22px 0;
+        overflow: hidden;
+        border: 1px solid var(--fv-border);
+        border-radius: 18px;
+        background-image:
+            linear-gradient(180deg, rgba(2, 13, 30, 0.04), rgba(2, 13, 30, 0.10)),
+            var(--fv-scene-image);
+        background-size: 100% 100%;
+        background-position: center;
+        background-repeat: no-repeat;
+        box-shadow: 0 10px 28px var(--fv-shadow);
+    }}
+    .fv-experiment-scene::after {{
+        content: "";
+        position: absolute;
+        inset: 0;
+        z-index: 1;
+        pointer-events: none;
+        border-radius: inherit;
+        background: linear-gradient(90deg, rgba(2, 12, 28, 0.08), transparent 48%, rgba(15, 12, 2, 0.06));
+    }}
+    .fv-water-shimmer {{
+        position: absolute;
+        z-index: 1;
+        left: 0;
+        bottom: 0;
+        width: 59%;
+        height: 58%;
+        pointer-events: none;
+        opacity: 0.28;
+        mix-blend-mode: screen;
+        background:
+            repeating-linear-gradient(
+                166deg,
+                transparent 0 13px,
+                rgba(106, 229, 255, 0.00) 14px,
+                rgba(106, 229, 255, 0.34) 16px,
+                rgba(106, 229, 255, 0.00) 19px,
+                transparent 28px
+            );
+        background-size: 220% 180%;
+        mask-image: linear-gradient(180deg, transparent 0%, #000 20%, #000 100%);
+        animation: fvWaterDrift 13s ease-in-out infinite alternate;
+    }}
+    .fv-scene-outline {{
+        position: absolute;
+        z-index: 2;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        overflow: visible;
+        pointer-events: none;
+    }}
+    .fv-scene-outline path {{
+        fill: none;
+        stroke-width: 2.5;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        stroke-dasharray: 11 8;
+        animation: fvOutlineFlow 18s linear infinite;
+    }}
+    .fv-scene-outline .fv-outline-water {{
+        stroke: #22DFFF;
+        filter: drop-shadow(0 0 4px rgba(34, 223, 255, 0.95))
+                drop-shadow(0 0 10px rgba(34, 223, 255, 0.65));
+    }}
+    .fv-scene-outline .fv-outline-soil {{
+        stroke: #FFC447;
+        filter: drop-shadow(0 0 4px rgba(255, 196, 71, 0.95))
+                drop-shadow(0 0 10px rgba(255, 196, 71, 0.60));
+        animation-direction: reverse;
+    }}
+    .fv-scene-label {{
+        position: absolute;
+        z-index: 3;
+        top: 5.5%;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 7px 15px;
+        border: 1px solid var(--fv-scene-accent);
+        border-radius: 999px;
+        color: #F6FBFF;
+        --fv-scene-accent: #45E7FF;
+        font-size: clamp(9px, 0.88vw, 13px);
+        font-weight: 800;
+        line-height: 1.15;
+        letter-spacing: 0.025em;
+        white-space: nowrap;
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+        animation: fvSceneBadgeGlow 4s ease-in-out infinite;
+    }}
+    .fv-scene-label--floating {{
+        left: 11%;
+        background: linear-gradient(110deg, rgba(0, 35, 66, 0.88), rgba(0, 112, 151, 0.74));
+        --fv-scene-accent: #45E7FF;
+        box-shadow: 0 0 13px rgba(34, 223, 255, 0.52), inset 0 0 10px rgba(34, 223, 255, 0.10);
+    }}
+    .fv-scene-label--soil {{
+        right: 11%;
+        background: linear-gradient(110deg, rgba(57, 38, 0, 0.86), rgba(118, 79, 0, 0.72));
+        --fv-scene-accent: #FFD36A;
+        box-shadow: 0 0 13px rgba(255, 196, 71, 0.48), inset 0 0 10px rgba(255, 196, 71, 0.10);
+        animation-delay: 1.2s;
+    }}
+    .fv-scene-label-icon {{
+        font-size: 1.15em;
+        line-height: 1;
+    }}
+    .fv-scene-label--floating::after,
+    .fv-scene-label--soil::after {{
+        content: "";
+        position: absolute;
+        left: 50%;
+        top: 100%;
+        width: 2px;
+        height: clamp(18px, 3vw, 39px);
+        transform: translateX(-50%);
+        background: linear-gradient(var(--fv-scene-accent), rgba(255,255,255,0.08));
+        box-shadow: 0 0 8px var(--fv-scene-accent);
+        opacity: 0.9;
+    }}
+    .fv-scene-label--floating::before,
+    .fv-scene-label--soil::before {{
+        content: "";
+        position: absolute;
+        left: 50%;
+        top: calc(100% + clamp(18px, 3vw, 39px) - 4px);
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        transform: translateX(-50%);
+        background: var(--fv-scene-accent);
+        box-shadow: 0 0 8px 3px var(--fv-scene-accent);
+    }}
+    @keyframes fvWaterDrift {{
+        0% {{ background-position: 0% 45%; opacity: 0.17; }}
+        50% {{ opacity: 0.31; }}
+        100% {{ background-position: 100% 55%; opacity: 0.22; }}
+    }}
+    @keyframes fvOutlineFlow {{
+        to {{ stroke-dashoffset: -152; }}
+    }}
+    @keyframes fvSceneBadgeGlow {{
+        0%, 100% {{ filter: brightness(1); }}
+        50% {{ filter: brightness(1.16); }}
+    }}
+    @media (prefers-reduced-motion: reduce) {{
+        .fv-water-shimmer,
+        .fv-scene-outline path,
+        .fv-scene-label {{
+            animation: none !important;
+        }}
+    }}
+    @media (max-width: 760px) {{
+        .fv-experiment-scene {{
+            aspect-ratio: 2.3 / 1;
+            min-height: 155px;
+        }}
+        .fv-scene-label {{
+            top: 6%;
+            padding: 6px 9px;
+            gap: 5px;
+            font-size: 8px;
+        }}
+        .fv-scene-label--floating {{ left: 3%; }}
+        .fv-scene-label--soil {{ right: 3%; }}
+        .fv-scene-label--floating::after,
+        .fv-scene-label--soil::after {{ height: 18px; }}
+        .fv-scene-label--floating::before,
+        .fv-scene-label--soil::before {{ top: calc(100% + 14px); }}
+    }}
+
     @media (max-width: 760px) {{
         .block-container {{ padding-left: 1rem; padding-right: 1rem; }}
         .fv-hero {{ padding: 21px 19px; }}
@@ -614,6 +810,48 @@ def exibir_indicador_animado(titulo, valor, icone, classe_icone, descricao):
             <div class="fv-indicator-value">{escape(str(valor))}</div>
             <div class="fv-indicator-description">{escape(str(descricao))}</div>
         </div>''',
+        unsafe_allow_html=True
+    )
+
+
+def exibir_animacao_experimento():
+    """Exibe uma cena decorativa FVF × FV, sem controles ou interação com os dados."""
+    imagem = carregar_imagem_experimento()
+    if not imagem:
+        return
+
+    st.markdown(
+        f"""
+        <div class="fv-experiment-scene"
+             style="--fv-scene-image: url('{imagem}');"
+             role="img"
+             aria-label="Dois módulos fotovoltaicos flutuantes sobre a água e dois módulos fotovoltaicos instalados no solo">
+            <div class="fv-water-shimmer"></div>
+
+            <svg class="fv-scene-outline" viewBox="0 0 1000 300"
+                 preserveAspectRatio="none" aria-hidden="true">
+                <path class="fv-outline-water"
+                      d="M 42,160 C 48,122 80,100 130,94
+                         L 394,78 C 435,82 467,105 484,139
+                         L 457,197 C 400,226 166,229 69,196
+                         C 45,187 34,174 42,160 Z" />
+                <path class="fv-outline-soil"
+                      d="M 548,153 C 559,111 590,82 642,81
+                         L 944,66 C 977,73 992,104 979,143
+                         L 950,213 C 870,242 661,244 568,211
+                         C 540,199 534,174 548,153 Z" />
+            </svg>
+
+            <div class="fv-scene-label fv-scene-label--floating">
+                <span class="fv-scene-label-icon">≋</span>
+                FLUTUANTE · 2 MÓDULOS
+            </div>
+            <div class="fv-scene-label fv-scene-label--soil">
+                <span class="fv-scene-label-icon">◆</span>
+                SOLO · 2 MÓDULOS
+            </div>
+        </div>
+        """,
         unsafe_allow_html=True
     )
 
@@ -1027,6 +1265,9 @@ def main():
                 st.warning(f"⚠️ **Aviso de Integridade:** Foram identificadas **{celulas_vazias} células em branco/nulas** na planilha ({pct_saude:.1f}% de preenchimento). Os cálculos e gráficos tratam automaticamente essas lacunas sem travar o painel.")
             else:
                 st.success("✅ **Qualidade dos Dados:** Planilha 100% preenchida (sem células em branco).")
+
+            # --- CENA DECORATIVA DO EXPERIMENTO (não altera dados nem gráficos) ---
+            exibir_animacao_experimento()
 
             # --- INDICADORES GERAIS + PAINEL TÉRMICO LATERAL ---
             potencia_col = next((c for c in var_cols if 'power' in c.lower() or 'potência' in c.lower() or 'potencia' in c.lower()), None)
