@@ -4878,16 +4878,22 @@ def exibir_indicador_animado(titulo, valor, icone, classe_icone, descricao):
 
 
 def exibir_animacao_experimento():
-    """Exibe a cena decorativa FVF × FV em um iframe isolado.
-
-    O iframe evita que o sanitizador do st.markdown transforme o SVG em texto.
-    A animação é apenas visual e não modifica dados, filtros ou gráficos.
-    """
+    """Exibe o cabeçalho com a animação FVF × FV como fundo decorativo."""
     imagem = carregar_imagem_experimento()
     if not imagem:
+        st.markdown(
+            """
+            <div class="fv-hero">
+                <div class="fv-hero-kicker">☀ MONITORAMENTO • ENERGIA FOTOVOLTAICA</div>
+                <h1>Painel de Análise da Planta Fotovoltaica</h1>
+                <p>Acompanhe geração, condições ambientais e desempenho da planta com análises históricas e comparativas.</p>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
         return
 
-    html_cena = """<!DOCTYPE html>
+    html_hero = """<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
@@ -4895,56 +4901,92 @@ def exibir_animacao_experimento():
 <style>
     * { box-sizing: border-box; }
     html, body {
-        width: 100%;
-        margin: 0;
-        padding: 0;
-        overflow: hidden;
-        background: transparent;
+        width: 100%; height: 100%; margin: 0; padding: 0;
+        overflow: hidden; background: transparent;
         font-family: Inter, Arial, sans-serif;
     }
-    .fv-experiment-scene {
+    .fv-hero-animated {
         position: relative;
         isolation: isolate;
-        display: block;
         width: 100%;
-        aspect-ratio: 1600 / 471;
-        min-height: 145px;
-        margin: 0;
+        height: 286px;
         overflow: hidden;
-        border: 1px solid rgba(82, 157, 235, 0.40);
-        border-radius: 16px;
+        border: 1px solid rgba(82, 157, 235, 0.56);
+        border-radius: 22px;
         background: #06152D;
-        box-shadow: 0 10px 28px rgba(0, 7, 24, 0.32);
+        box-shadow: 0 12px 30px rgba(0, 7, 24, 0.38);
     }
-    .fv-experiment-photo {
-        position: absolute;
-        z-index: 0;
-        inset: 0;
-        display: block;
-        width: 100%;
-        height: 100%;
+    .fv-hero-photo {
+        position: absolute; z-index: 0; inset: 0;
+        display: block; width: 100%; height: 100%;
         object-fit: cover;
-        object-position: center;
+        object-position: center 50%;
     }
-    .fv-experiment-scene::after {
+    .fv-hero-animated::after {
         content: "";
+        position: absolute; z-index: 1; inset: 0;
+        pointer-events: none; border-radius: inherit;
+        background:
+            linear-gradient(90deg,
+                rgba(2, 13, 31, 0.76) 0%,
+                rgba(3, 20, 42, 0.58) 43%,
+                rgba(3, 17, 32, 0.20) 72%,
+                rgba(3, 17, 32, 0.08) 100%),
+            linear-gradient(180deg,
+                rgba(2, 9, 23, 0.30) 0%,
+                rgba(2, 9, 23, 0.02) 48%,
+                rgba(2, 9, 23, 0.18) 100%);
+    }
+    .fv-hero-copy {
         position: absolute;
-        z-index: 1;
-        inset: 0;
-        pointer-events: none;
-        border-radius: inherit;
-        background: linear-gradient(90deg,
-            rgba(2, 12, 28, 0.07), transparent 48%, rgba(15, 12, 2, 0.05));
+        z-index: 6;
+        top: 28px;
+        left: 34px;
+        right: 30px;
+        max-width: 900px;
+        color: #FFFFFF;
+        text-shadow: 0 2px 12px rgba(0, 0, 0, 0.66);
+    }
+    .fv-hero-kicker {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 7px 12px;
+        margin: 0 0 12px 0;
+        border: 1px solid rgba(142, 226, 255, 0.52);
+        border-radius: 999px;
+        background: rgba(2, 22, 46, 0.70);
+        color: #8BE9FF;
+        font-size: 0.76rem;
+        font-weight: 800;
+        letter-spacing: 0.075em;
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+        box-shadow: 0 4px 16px rgba(0, 13, 33, 0.22);
+    }
+    .fv-hero-copy h1 {
+        max-width: 900px;
+        margin: 0 !important;
+        color: #FFFFFF !important;
+        font-size: clamp(1.85rem, 3.1vw, 2.55rem) !important;
+        font-weight: 820;
+        line-height: 1.12;
+        letter-spacing: -0.035em;
+        text-shadow: 0 3px 16px rgba(0, 0, 0, 0.78);
+    }
+    .fv-hero-copy p {
+        max-width: 850px;
+        margin: 12px 0 0 0;
+        color: rgba(246, 251, 255, 0.96) !important;
+        font-size: clamp(0.88rem, 1.15vw, 1.02rem);
+        font-weight: 550;
+        line-height: 1.4;
+        text-shadow: 0 2px 9px rgba(0, 0, 0, 0.88);
     }
     .fv-water-shimmer {
-        position: absolute;
-        z-index: 1;
-        left: 0;
-        bottom: 0;
-        width: 59%;
-        height: 58%;
-        pointer-events: none;
-        opacity: 0.28;
+        position: absolute; z-index: 2;
+        left: 0; bottom: 0; width: 58%; height: 58%;
+        pointer-events: none; opacity: 0.30;
         mix-blend-mode: screen;
         background: repeating-linear-gradient(
             166deg,
@@ -4960,19 +5002,13 @@ def exibir_animacao_experimento():
         animation: fvWaterDrift 13s ease-in-out infinite alternate;
     }
     .fv-scene-outline {
-        position: absolute;
-        z-index: 2;
-        inset: 0;
-        width: 100%;
-        height: 100%;
-        overflow: visible;
+        position: absolute; z-index: 3; inset: 0;
+        width: 100%; height: 100%; overflow: visible;
         pointer-events: none;
     }
     .fv-scene-outline path {
-        fill: none;
-        stroke-width: 2.5;
-        stroke-linecap: round;
-        stroke-linejoin: round;
+        fill: none; stroke-width: 2.7;
+        stroke-linecap: round; stroke-linejoin: round;
         stroke-dasharray: 11 8;
         animation: fvOutlineFlow 18s linear infinite;
     }
@@ -4988,62 +5024,45 @@ def exibir_animacao_experimento():
         animation-direction: reverse;
     }
     .fv-scene-label {
-        position: absolute;
-        z-index: 3;
-        top: 5.5%;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 8px;
-        padding: 7px 15px;
+        position: absolute; z-index: 5;
+        bottom: 7.5%;
+        display: inline-flex; align-items: center; justify-content: center;
+        gap: 8px; padding: 7px 14px;
         border: 1px solid var(--scene-accent);
         border-radius: 999px;
         color: #F6FBFF;
         font-size: clamp(9px, 0.88vw, 13px);
-        font-weight: 800;
-        line-height: 1.15;
-        letter-spacing: 0.025em;
-        white-space: nowrap;
+        font-weight: 800; line-height: 1.15;
+        letter-spacing: 0.025em; white-space: nowrap;
         backdrop-filter: blur(8px);
         -webkit-backdrop-filter: blur(8px);
         animation: fvSceneBadgeGlow 4s ease-in-out infinite;
     }
     .fv-scene-label--floating {
-        left: 11%;
-        --scene-accent: #45E7FF;
-        background: linear-gradient(110deg, rgba(0, 35, 66, 0.88), rgba(0, 112, 151, 0.74));
+        left: 10%; --scene-accent: #45E7FF;
+        background: linear-gradient(110deg, rgba(0, 35, 66, 0.91), rgba(0, 112, 151, 0.78));
         box-shadow: 0 0 13px rgba(34, 223, 255, 0.52), inset 0 0 10px rgba(34, 223, 255, 0.10);
     }
     .fv-scene-label--soil {
-        right: 11%;
-        --scene-accent: #FFD36A;
-        background: linear-gradient(110deg, rgba(57, 38, 0, 0.86), rgba(118, 79, 0, 0.72));
+        right: 10%; --scene-accent: #FFD36A;
+        background: linear-gradient(110deg, rgba(57, 38, 0, 0.90), rgba(118, 79, 0, 0.78));
         box-shadow: 0 0 13px rgba(255, 196, 71, 0.48), inset 0 0 10px rgba(255, 196, 71, 0.10);
         animation-delay: 1.2s;
     }
     .fv-scene-label-icon { font-size: 1.15em; line-height: 1; }
     .fv-scene-label--floating::after,
     .fv-scene-label--soil::after {
-        content: "";
-        position: absolute;
-        left: 50%;
-        top: 100%;
-        width: 2px;
-        height: clamp(18px, 3vw, 39px);
+        content: ""; position: absolute;
+        left: 50%; bottom: 100%; width: 2px; height: 25px;
         transform: translateX(-50%);
-        background: linear-gradient(var(--scene-accent), rgba(255,255,255,0.08));
-        box-shadow: 0 0 8px var(--scene-accent);
-        opacity: 0.9;
+        background: linear-gradient(to top, var(--scene-accent), rgba(255,255,255,0.08));
+        box-shadow: 0 0 8px var(--scene-accent); opacity: 0.9;
     }
     .fv-scene-label--floating::before,
     .fv-scene-label--soil::before {
-        content: "";
-        position: absolute;
-        left: 50%;
-        top: calc(100% + clamp(18px, 3vw, 39px) - 4px);
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
+        content: ""; position: absolute;
+        left: 50%; bottom: calc(100% + 21px);
+        width: 8px; height: 8px; border-radius: 50%;
         transform: translateX(-50%);
         background: var(--scene-accent);
         box-shadow: 0 0 8px 3px var(--scene-accent);
@@ -5064,40 +5083,43 @@ def exibir_animacao_experimento():
         }
     }
     @media (max-width: 760px) {
-        .fv-experiment-scene { aspect-ratio: 2.3 / 1; min-height: 155px; }
-        .fv-scene-label {
-            top: 6%;
-            padding: 6px 9px;
-            gap: 5px;
-            font-size: 8px;
-        }
+        .fv-hero-animated { height: 252px; border-radius: 17px; }
+        .fv-hero-photo { object-position: center 50%; }
+        .fv-hero-copy { top: 20px; left: 17px; right: 17px; }
+        .fv-hero-kicker { padding: 5px 9px; margin-bottom: 9px; font-size: 0.63rem; }
+        .fv-hero-copy h1 { max-width: 100%; font-size: clamp(1.35rem, 5.4vw, 1.85rem) !important; }
+        .fv-hero-copy p { max-width: 95%; margin-top: 8px; font-size: 0.77rem; }
+        .fv-scene-label { bottom: 6%; padding: 6px 8px; gap: 5px; font-size: 7.5px; }
         .fv-scene-label--floating { left: 3%; }
         .fv-scene-label--soil { right: 3%; }
-        .fv-scene-label--floating::after,
-        .fv-scene-label--soil::after { height: 18px; }
-        .fv-scene-label--floating::before,
-        .fv-scene-label--soil::before { top: calc(100% + 14px); }
+        .fv-scene-label--floating::after, .fv-scene-label--soil::after { height: 17px; }
+        .fv-scene-label--floating::before, .fv-scene-label--soil::before { bottom: calc(100% + 13px); }
     }
 </style>
 </head>
 <body>
-    <div class="fv-experiment-scene" role="img"
-         aria-label="Dois módulos fotovoltaicos flutuantes sobre a água e dois módulos fotovoltaicos instalados no solo">
-        <img class="fv-experiment-photo" src="__EXPERIMENTO_IMAGE__" alt="">
+    <div class="fv-hero-animated" role="img"
+         aria-label="Cabeçalho do painel com dois módulos fotovoltaicos flutuantes sobre a água e dois módulos instalados no solo">
+        <img class="fv-hero-photo" src="__EXPERIMENTO_IMAGE__" alt="">
         <div class="fv-water-shimmer" aria-hidden="true"></div>
         <svg class="fv-scene-outline" viewBox="0 0 1000 300"
              preserveAspectRatio="none" aria-hidden="true">
             <path class="fv-outline-water"
-                  d="M 42,160 C 48,122 80,100 130,94
-                     L 394,78 C 435,82 467,105 484,139
-                     L 457,197 C 400,226 166,229 69,196
-                     C 45,187 34,174 42,160 Z"></path>
+                  d="M 42,169 C 48,117 80,87 130,79
+                     L 394,58 C 435,63 467,94 484,140
+                     L 457,219 C 400,258 166,262 69,218
+                     C 45,205 34,188 42,169 Z"></path>
             <path class="fv-outline-soil"
-                  d="M 548,153 C 559,111 590,82 642,81
-                     L 944,66 C 977,73 992,104 979,143
-                     L 950,213 C 870,242 661,244 568,211
-                     C 540,199 534,174 548,153 Z"></path>
+                  d="M 548,159 C 559,102 590,63 642,62
+                     L 944,41 C 977,51 992,93 979,146
+                     L 950,240 C 870,280 661,283 568,238
+                     C 540,222 534,188 548,159 Z"></path>
         </svg>
+        <div class="fv-hero-copy">
+            <div class="fv-hero-kicker">☀ MONITORAMENTO • ENERGIA FOTOVOLTAICA</div>
+            <h1>Painel de Análise da Planta Fotovoltaica</h1>
+            <p>Acompanhe geração, condições ambientais e desempenho da planta com análises históricas e comparativas.</p>
+        </div>
         <div class="fv-scene-label fv-scene-label--floating">
             <span class="fv-scene-label-icon">≋</span>
             FLUTUANTE · 2 MÓDULOS
@@ -5109,10 +5131,10 @@ def exibir_animacao_experimento():
     </div>
     <script>
         (function () {
-            const scene = document.querySelector('.fv-experiment-scene');
-            if (!scene) return;
+            const hero = document.querySelector('.fv-hero-animated');
+            if (!hero) return;
             const sendHeight = () => {
-                const height = Math.ceil(scene.getBoundingClientRect().height + 2);
+                const height = Math.ceil(hero.getBoundingClientRect().height + 2);
                 window.parent.postMessage({
                     isStreamlitMessage: true,
                     type: 'streamlit:setFrameHeight',
@@ -5121,17 +5143,15 @@ def exibir_animacao_experimento():
             };
             window.addEventListener('load', sendHeight);
             window.addEventListener('resize', sendHeight);
-            if ('ResizeObserver' in window) {
-                new ResizeObserver(sendHeight).observe(scene);
-            }
+            if ('ResizeObserver' in window) new ResizeObserver(sendHeight).observe(hero);
             requestAnimationFrame(sendHeight);
         })();
     </script>
 </body>
 </html>"""
 
-    html_cena = html_cena.replace("__EXPERIMENTO_IMAGE__", imagem)
-    components.html(html_cena, height=470, scrolling=False)
+    html_hero = html_hero.replace("__EXPERIMENTO_IMAGE__", imagem)
+    components.html(html_hero, height=300, scrolling=False)
 
 def exibir_grafico(fig):
     """Padroniza somente a aparência dos gráficos; não altera dados ou séries."""
@@ -5502,19 +5522,7 @@ def main():
     )
     aplicar_estilo_interface(tema_visual)
 
-    st.markdown(
-        """
-        <div class="fv-hero">
-            <div class="fv-hero-orb"></div>
-            <div class="fv-hero-kicker">☀ MONITORAMENTO • ENERGIA FOTOVOLTAICA</div>
-            <h1>Painel de Análise da Planta Fotovoltaica</h1>
-            <p>Acompanhe geração, condições ambientais e desempenho da planta com análises históricas e comparativas.</p>
-        </div>
-        """,
-        unsafe_allow_html=True
-    )
-
-    # --- CENA DECORATIVA DO EXPERIMENTO (independente do upload de dados) ---
+    # Cabeçalho com a animação do experimento como imagem de fundo.
     exibir_animacao_experimento()
 
     st.sidebar.divider()
